@@ -29,6 +29,7 @@ first live session onwards is the forward record.
 """
 from __future__ import annotations
 
+import copy
 import html
 import json
 import statistics
@@ -147,7 +148,9 @@ RULE_TEXT = [
     ('R1', '每個交易日在收盤後做決策，成交於次一交易日開盤（可執行口徑，FILL-NEXT-OPEN）；'
            '整股另可選收盤集合競賣（FILL-CLOSE，僅整股做得到）'),
     ('R2', '進場池＝當日已發佈的 24 檔精選，只做 long；short 僅記為「當日迴避」'),
-    ('R3', f'同時最多持有 {RULES["max_positions"]} 檔、等權（每檔 equity/{RULES["max_positions"]}）、不對既有部位加碼'),
+    ('R3', f'同時最多持有 N 檔（N ＝ max_positions ＝ {RULES["max_positions"]}；'
+           f'N 是參數、由資料決定，頁面有它的實測離散度）、'
+           f'等權（每檔 equity/N）、不對既有部位加碼'),
     ('R4', '每檔每交易日最多一筆交易（買或賣），當日已賣不當日買回'),
     ('R5', f'出場（先到先算）：跌出 24 檔／維持率破 {RULES["maintenance_hard_rule"]:.0f}%／'
            f'持有滿 {RULES["hold_sessions"]} 個交易日／自成本價停損'
@@ -171,6 +174,89 @@ RULE_TEXT = [
             '不得融資融券與借券賣出、**零股成交價不作為開盤／收盤價**；'
             '單筆最低手續費 20 元 → 小部位實際費率遠高於 0.1425%'),
 ]
+
+# The number of positions is a first-order variable, not a detail: it was
+# measured once (2026-11-26, D044/D045) as a 60-cell grid - N in
+# {6,12,24,48,96} x rebalance {daily,5,20} x four ranking criteria, each
+# cell with a 30-seed same-pool random control (same size, same schedule),
+# a zero-cost version, and the whole pool as the upper bound.  The result
+# is on the page so the reader can see WHY N is a parameter instead of a
+# magic number: a small N is mostly noise, a large N is the pool itself.
+#
+# This is a DATED MEASUREMENT, not something recomputed on every page
+# build - the same pattern the other measured disclosures on the page use.
+POSITION_COUNT_EVIDENCE = {
+    'measured_at': '2026-11-26',
+    'regime': '2024-01-02..2024-12-31',
+    'mother_population_class': 'CLEAN - price only',
+    'seeds': 30,
+    'seed_style': 'sha256（跨行程穩定、可重現）',
+    'pool_size_median': 385.0,
+    'market': 0.11084079127113533,
+    'pool_equal_weight_daily': 0.033230874279841505,
+    'pool_equal_weight_5d': 0.07025846845555606,
+    'pool_equal_weight_20d': 0.13560414656799646,
+    'pool_buy_and_hold': 0.1601579090837425,
+    'current_n_case': {
+        'criterion': 'D ratio desc',
+        'criterion_id': 'd_ratio_desc',
+        'rebalance': '20 sessions',
+        'rule_zero_cost': 0.19436327333333314,
+        'rule_net': 0.1185656041565839,
+        'rule_xsp': 0.019888744080890364,
+        'control_median': 0.11896163000000026,
+        'control_best': 0.7518830066666664,
+        'control_worst': -0.042684836666666115,
+        'control_iqr': [0.02643479333333315, 0.3444103475000007],
+        'beats': '18/30',
+        'annual_turnover': 13.877650328870523,
+        'annual_cost': 0.08225353850878926,
+    },
+    'dispersion_by_n': [
+        {
+            'n': 6,
+            'iqr_width_median': 0.33013860666666656,
+            'iqr_width_min': 0.1958932074999994,
+            'iqr_width_max': 0.4402649933333327,
+            'ctrl_best_min': 0.6099234599999996,
+            'ctrl_best_max': 0.7518830066666664,
+        },
+        {
+            'n': 12,
+            'iqr_width_median': 0.1935902233333333,
+            'iqr_width_min': 0.13963276000000024,
+            'iqr_width_max': 0.19450193333333388,
+            'ctrl_best_min': 0.5040621366666664,
+            'ctrl_best_max': 0.7157706500000007,
+        },
+        {
+            'n': 24,
+            'iqr_width_median': 0.1442445849999992,
+            'iqr_width_min': 0.09348203499999924,
+            'iqr_width_max': 0.17435211583333365,
+            'ctrl_best_min': 0.36396728333333384,
+            'ctrl_best_max': 0.48347977333333314,
+        },
+        {
+            'n': 48,
+            'iqr_width_median': 0.0947691541666672,
+            'iqr_width_min': 0.07974938916666702,
+            'iqr_width_max': 0.09598236750000039,
+            'ctrl_best_min': 0.26734640333333304,
+            'ctrl_best_max': 0.3388537366666666,
+        },
+        {
+            'n': 96,
+            'iqr_width_median': 0.06899313916666694,
+            'iqr_width_min': 0.06548821333333332,
+            'iqr_width_max': 0.07364976833333453,
+            'ctrl_best_min': 0.23996138999999994,
+            'ctrl_best_max': 0.2532606633333321,
+        },
+    ],
+    'note': ('N 越大，組合越接近「整個池子」：N=96 時四個排序準則距離池子的等權回報只剩 0.2～3.5pp，而且全部輸給同池隨機抽的最好一個 → 高 N 賺的是池子的回報，不是選股本事。''N 越小，結果由少數名單的運氣決定 → 離散度極寬。''整張 60 格網格裡只有一格同時贏過池子的零成本超額、而且贏過 30 個隨機抽（勝率 30/30），但那一格的淨報酬仍是負的。'),
+    'caveat': ('單一 regime（2024 台股多頭）、單一池子、零成本對照以外的跨 regime 檢驗沒有做。''這一頁的數字是 2026-11-26 的一次獨立量測，不是每次建頁重算。'),
+}
 
 HISTORY_DIR = 'ai-ledger-history'
 SUMMARY_FILE = 'ai-ledger.json'
@@ -1431,6 +1517,7 @@ def build(date: str) -> dict:
         'live_start': LIVE_START,
         'rules': RULES,
         'rule_text': [{'id': rid, 'text': text} for rid, text in RULE_TEXT],
+        'position_count_evidence': copy.deepcopy(POSITION_COUNT_EVIDENCE),
         'metrics': total,
         'metrics_legacy': legacy_total,
         'metrics_published_days_only': old_total,
@@ -1707,6 +1794,8 @@ def check_page_numbers(payload: dict) -> list[str]:
     cap = (payload.get('walter_account') or {}).get('market_cap_profile') or {}
     shadow = (payload.get('shadow_track') or {}).get('market_cap_profile') or {}
     rand = (payload.get('shadow_track') or {}).get('random_cap_profile') or {}
+    pce = payload.get('position_count_evidence') or {}
+    pce_case = pce.get('current_n_case') or {}
 
     # the headline numbers the page always shows
     for key in ('net_return', 'excess_vs_savings', 'savings_period_return',
@@ -1749,6 +1838,27 @@ def check_page_numbers(payload: dict) -> list[str]:
                         'tradable_days', 'segment_tradable_days', 'breaker_sessions'):
                 required[f'kill_switch.{account}.{version}.{key}'] = row.get(key)
             optional[f'kill_switch.{account}.{version}.tradable_ratio'] = row.get('tradable_ratio')
+    # the position count (N): the page prints the measured dispersion of the
+    # current N, so every number behind it has to exist
+    for key in ('measured_at', 'regime', 'mother_population_class', 'seeds',
+                'seed_style', 'pool_size_median', 'market',
+                'pool_equal_weight_daily', 'pool_equal_weight_5d',
+                'pool_equal_weight_20d', 'pool_buy_and_hold', 'note', 'caveat'):
+        required[f'position_count_evidence.{key}'] = pce.get(key)
+    for key in ('criterion', 'rebalance', 'rule_zero_cost', 'rule_net',
+                'rule_xsp', 'control_median', 'control_best', 'control_worst',
+                'control_iqr', 'beats', 'annual_turnover', 'annual_cost'):
+        required[f'position_count_evidence.current_n_case.{key}'] = pce_case.get(key)
+    disp_rows = pce.get('dispersion_by_n') or []
+    if not disp_rows:
+        raise RenderAssertionError(
+            'position_count_evidence.dispersion_by_n is empty - the N curve '
+            'the page prints is missing')
+    for row in disp_rows:
+        n = row.get('n')
+        for key in ('iqr_width_median', 'iqr_width_min', 'iqr_width_max',
+                    'ctrl_best_min', 'ctrl_best_max'):
+            required[f'position_count_evidence.dispersion_by_n[N={n}].{key}'] = row.get(key)
 
     checked = []
     # the circuit breaker's own counters: a counter above its own maximum, a
@@ -1859,6 +1969,69 @@ def render_html(payload: dict) -> str:
     rules_rows = ''.join(
         f'<tr><th class="rowhead">{html.escape(r["id"])}</th><td>{html.escape(r["text"])}</td></tr>'
         for r in payload.get('rule_text') or [])
+
+    # ---- the position count (N): a rule parameter, and what it measured
+    pce = payload.get('position_count_evidence') or {}
+    pce_case = pce.get('current_n_case') or {}
+    pce_iqr = pce_case.get('control_iqr') or [None, None]
+    pce_iqr_width = (pce_iqr[1] - pce_iqr[0]
+                     if pce_iqr[0] is not None and pce_iqr[1] is not None
+                     else None)
+    pce_turn = pce_case.get('annual_turnover')
+    pce_disp_rows = ''
+    for row in pce.get('dispersion_by_n') or []:
+        pce_disp_rows += (
+            f'<tr><th class="rowhead">N={html.escape(str(row.get("n")))}</th>'
+            f'<td class="num">{_pct(row.get("iqr_width_median"))}</td>'
+            f'<td class="num">{_pct(row.get("ctrl_best_min"))}</td>'
+            f'<td class="num">{_pct(row.get("ctrl_best_max"))}</td></tr>')
+    position_count_block = (
+        '<section>\n'
+        '  <h2>部位數 N（規則參數）與它的實測離散度</h2>\n'
+        f'  <p class="muted">這條規則目前的 N ＝ '
+        f'<strong>{RULES["max_positions"]}</strong> 檔。'
+        f'下面的數字是 {html.escape(str(pce.get("measured_at") or ""))} 的一次獨立量測'
+        f'（{html.escape(str(pce.get("regime") or ""))}、母體 '
+        f'{html.escape(str(pce.get("mother_population_class") or ""))}、'
+        f'{pce.get("seeds")} seeds，{html.escape(str(pce.get("seed_style") or ""))}）：'
+        'N ∈ {6,12,24,48,96} × 再平衡 {每日,5,20} × 四個排序準則 ＝ 60 格，'
+        '每格配「同池、同數量、同週期」的隨機對照。</p>\n'
+        '  <table>\n'
+        '    <thead><tr><th class="rowhead">項目</th><th>數值</th></tr></thead>\n'
+        '    <tbody>'
+        f'<tr><th class="rowhead">排序準則</th>'
+        f'<td>{html.escape(str(pce_case.get("criterion") or ""))}</td></tr>'
+        f'<tr><th class="rowhead">再平衡</th>'
+        f'<td>{html.escape(str(pce_case.get("rebalance") or ""))}</td></tr>'
+        f'<tr><th class="rowhead">規則零成本淨</th>'
+        f'<td class="num {_dir(pce_case.get("rule_zero_cost"))}">'
+        f'{_pct(pce_case.get("rule_zero_cost"))}</td></tr>'
+        f'<tr><th class="rowhead">同池隨機抽 N 檔：中位</th>'
+        f'<td class="num">{_pct(pce_case.get("control_median"))}</td></tr>'
+        f'<tr><th class="rowhead">同池隨機抽 N 檔：最好</th>'
+        f'<td class="num">{_pct(pce_case.get("control_best"))}</td></tr>'
+        f'<tr><th class="rowhead">同池隨機抽 N 檔：最差</th>'
+        f'<td class="num">{_pct(pce_case.get("control_worst"))}</td></tr>'
+        f'<tr><th class="rowhead">同池隨機抽 N 檔：IQR 寬度</th>'
+        f'<td class="num">{_pct(pce_iqr_width)}</td></tr>'
+        f'<tr><th class="rowhead">規則贏過幾個隨機抽</th>'
+        f'<td>{html.escape(str(pce_case.get("beats") or ""))}</td></tr>'
+        f'<tr><th class="rowhead">年化換手</th>'
+        f'<td class="num">'
+        f'{("—" if pce_turn is None else f"{pce_turn:.1f}x")}</td></tr>'
+        f'<tr><th class="rowhead">年化成本</th>'
+        f'<td class="num">{_pct(pce_case.get("annual_cost"))}</td></tr>'
+        '</tbody>\n'
+        '  </table>\n'
+        '  <table>\n'
+        '    <thead><tr><th class="rowhead">N</th><th>同池隨機對照的 IQR 寬度（中位）</th>'
+        '<th>隨機抽的最好一個（最小）</th>'
+        '<th>隨機抽的最好一個（最大）</th></tr></thead>\n'
+        f'    <tbody>{pce_disp_rows}</tbody>\n'
+        '  </table>\n'
+        f'  <p class="caveat">{html.escape(str(pce.get("note") or ""))}</p>\n'
+        f'  <p class="caveat">⚠️ {html.escape(str(pce.get("caveat") or ""))}</p>\n'
+        '</section>')
 
     position_rows = []
     for ticker, position in sorted(positions.items()):
@@ -2568,6 +2741,7 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
   <h2>規則（帳本每筆都記錄這個版本）</h2>
   <table><tbody>{rules_rows}</tbody></table>
 </section>
+{position_count_block}
 <section>
   <h2>目前部位</h2>
   <table>
