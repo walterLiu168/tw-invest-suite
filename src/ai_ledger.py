@@ -254,8 +254,120 @@ POSITION_COUNT_EVIDENCE = {
             'ctrl_best_max': 0.2532606633333321,
         },
     ],
-    'note': ('N 越大，組合越接近「整個池子」：N=96 時四個排序準則距離池子的等權回報只剩 0.2～3.5pp，而且全部輸給同池隨機抽的最好一個 → 高 N 賺的是池子的回報，不是選股本事。''N 越小，結果由少數名單的運氣決定 → 離散度極寬。''整張 60 格網格裡只有一格同時贏過池子的零成本超額、而且贏過 30 個隨機抽（勝率 30/30），但那一格的淨報酬仍是負的。'),
+    'note': ('N 越大，組合越接近「整個池子」：N=96 時四個排序準則距離池子的等權回報只剩 0.2～3.5pp，而且全部輸給同池隨機抽的最好一個 → 高 N 賺的是池子的回報，不是選股本事。''N 越小，結果由少數名單的運氣決定 → 離散度極寬。''整張 60 格網格裡只有一格同時贏過池子的零成本超額、而且贏過 30 個隨機抽（勝率 30/30），但那一格的淨報酬仍是負的。''（2026-11-27 的 60／120 日網格另有一格 30/30 且淨報酬為正，但它年化換手 12.8x 超過 E6 上限、一年只有 3 次決策 → 見下一節「再平衡週期與 E6 換手上限」。）'),
     'caveat': ('單一 regime（2024 台股多頭）、單一池子、零成本對照以外的跨 regime 檢驗沒有做。''這一頁的數字是 2026-11-26 的一次獨立量測，不是每次建頁重算。'),
+}
+
+# D025 (2026-11-27): the rebalance period and the E6 turnover cap.
+# Walter kept E6 and asked for 60/120-session rebalancing instead of
+# daily/5/20.  The answer is measured, not assumed: 4/40 cells pass the
+# 12x cap and all four lose money; 0/40 pass 8x.  The turnover is driven
+# by the exit rules, not by the rebalance - the names are replaced 2.4x
+# to 4.4x more often than the rebalance schedule asks for, because R5's
+# 20-session holding cap expires first.
+#
+# A dated measurement, like the other measured disclosures on the page:
+# it is NOT recomputed on every page build.
+
+REBALANCE_EVIDENCE = {
+    "measured_at": "2026-11-27",
+    "regime": "2024-01-02..2024-12-31",
+    "mother_population_class": "CLEAN - price only",
+    "seeds": 30,
+    "seed_style": "sha256（跨行程穩定、可重現）",
+    "decision": "2026-11-27 的決定：E6（年化換手上限）保留，再平衡週期由 {每日, 5, 20} 改測 {60, 120} 個交易日",
+    "cells": 40,
+    "e6_cap": 12.0,
+    "e6_strict": 8.0,
+    "e6_pass_12x": 4,
+    "e6_pass_8x": 0,
+    "e6_pass_and_net_positive": 0,
+    "passes_all": 0,
+    "turnover_min": 11.46,
+    "turnover_median": 13.24,
+    "turnover_max": 14.25,
+    "turnover_grid_20d_min": 12.81,
+    "turnover_grid_20d_median": 24.86,
+    "turnover_grid_20d_max": 114.33,
+    "exit_driven_ratio_min": 2.35,
+    "exit_driven_ratio_median": 3.27,
+    "exit_driven_ratio_max": 4.43,
+    "avg_holding_min": 14.4,
+    "avg_holding_median": 16.5,
+    "avg_holding_max": 18.2,
+    "hold_cap_sessions": 20,
+    "pool_upper_60": 0.133447,
+    "pool_upper_120": 0.129344,
+    "market": 0.110841,
+    "null_p_one_cell_beats_30": 0.0323,
+    "null_p_40_cells": 0.7306,
+    "null_p_60_cells": 0.8602,
+    "null_p_100_cells": 0.9623,
+    "observed_hits_40": 1,
+    "observed_hits_60": 1,
+    "observed_hits_total": 2,
+    "null_expected_total": 3.2,
+    "e6_survivors": [
+        {
+            "criterion": "C mcap desc",
+            "period_label": "120 sessions",
+            "n": 12,
+            "net": -0.043645,
+            "zero_cost_net": 0.029903,
+            "annual_turnover": 11.98,
+            "annual_cost": 0.070024,
+            "net_positive": False
+        },
+        {
+            "criterion": "D ratio desc",
+            "period_label": "120 sessions",
+            "n": 6,
+            "net": -0.124725,
+            "zero_cost_net": -0.110503,
+            "annual_turnover": 11.46,
+            "annual_cost": 0.067136,
+            "net_positive": False
+        },
+        {
+            "criterion": "D ratio desc",
+            "period_label": "60 sessions",
+            "n": 6,
+            "net": -0.125337,
+            "zero_cost_net": -0.074472,
+            "annual_turnover": 11.73,
+            "annual_cost": 0.069765,
+            "net_positive": False
+        },
+        {
+            "criterion": "A e240 desc",
+            "period_label": "60 sessions",
+            "n": 6,
+            "net": -0.185425,
+            "zero_cost_net": -0.000675,
+            "annual_turnover": 11.66,
+            "annual_cost": 0.069336,
+            "net_positive": False
+        }
+    ],
+    "best_looking_cell": {
+        "criterion": "B e60 asc",
+        "period_label": "120 sessions",
+        "n": 6,
+        "decisions_in_regime": 3,
+        "net": 0.28103,
+        "zero_cost_net": 0.842034,
+        "exposure_paired_excess": 0.187267,
+        "annual_turnover": 12.8,
+        "annual_cost": 0.07593,
+        "e6_pass": False,
+        "beats_pool_zero_excess": True,
+        "beats_best_seed": True,
+        "beats_seed_count": 30,
+        "beats_seed_of": 30,
+        "control_zero_cost_best": 0.591647
+    },
+    "note": "保留 E6、改測 60／120 日再平衡之後，40 格裡只有 4 格通過年化換手 ≤ 12x，而那 4 格的淨報酬全部是負的；年化換手 ≤ 8x 是 0／40。原因不是再平衡週期不夠長，而是換手不是被再平衡驅動的：實測買進次數是「決策次數 × N」的 2.35～4.43 倍（中位 3.67 倍），平均持有只有 14.4～18.2 個交易日，遠小於 60／120 天的再平衡週期——規則裡「持有滿 20 個交易日」的上限才是真正在換手的人。",
+    "caveat": "這一頁的數字是 2026-11-27 的一次獨立量測（單一 regime、單一池子），不是每次建頁重算。另外「贏過全部 30 個隨機抽」在挑過 40 格之後並不稀奇：虛無假設下 40 格裡至少一格達 30/30 的機率是 73.1%，兩個網格合計 100 格時是 96.2%，而實際只出現 2 格（純幸運期望 3.2 格）→ 統計上無法區分於幸運。"
 }
 
 HISTORY_DIR = 'ai-ledger-history'
@@ -1518,6 +1630,7 @@ def build(date: str) -> dict:
         'rules': RULES,
         'rule_text': [{'id': rid, 'text': text} for rid, text in RULE_TEXT],
         'position_count_evidence': copy.deepcopy(POSITION_COUNT_EVIDENCE),
+        'rebalance_evidence': copy.deepcopy(REBALANCE_EVIDENCE),
         'metrics': total,
         'metrics_legacy': legacy_total,
         'metrics_published_days_only': old_total,
@@ -1859,6 +1972,40 @@ def check_page_numbers(payload: dict) -> list[str]:
         for key in ('iqr_width_median', 'iqr_width_min', 'iqr_width_max',
                     'ctrl_best_min', 'ctrl_best_max'):
             required[f'position_count_evidence.dispersion_by_n[N={n}].{key}'] = row.get(key)
+    # the rebalance period and the E6 turnover cap (D025): the page prints the
+    # survivors of the cap and the one cell that looked best, so every number
+    # behind them has to exist
+    rbe = payload.get('rebalance_evidence') or {}
+    for key in ('measured_at', 'regime', 'mother_population_class', 'seeds',
+                'seed_style', 'decision', 'cells', 'e6_cap', 'e6_strict',
+                'e6_pass_12x', 'e6_pass_8x', 'e6_pass_and_net_positive',
+                'passes_all', 'turnover_min', 'turnover_median', 'turnover_max',
+                'turnover_grid_20d_min', 'turnover_grid_20d_median',
+                'turnover_grid_20d_max', 'exit_driven_ratio_min',
+                'exit_driven_ratio_median', 'exit_driven_ratio_max',
+                'avg_holding_min', 'avg_holding_median', 'avg_holding_max',
+                'hold_cap_sessions', 'pool_upper_60', 'pool_upper_120', 'market',
+                'null_p_one_cell_beats_30', 'null_p_40_cells', 'null_p_60_cells',
+                'null_p_100_cells', 'observed_hits_40', 'observed_hits_60',
+                'observed_hits_total', 'null_expected_total', 'note', 'caveat'):
+        required[f'rebalance_evidence.{key}'] = rbe.get(key)
+    rbe_surv = rbe.get('e6_survivors') or []
+    if not rbe_surv:
+        raise RenderAssertionError(
+            'rebalance_evidence.e6_survivors is empty - the page prints the '
+            'cells that passed the turnover cap')
+    for row in rbe_surv:
+        tag = f"{row.get('criterion')}/{row.get('period_label')}/N={row.get('n')}"
+        for key in ('criterion', 'period_label', 'n', 'net', 'zero_cost_net',
+                    'annual_turnover', 'annual_cost', 'net_positive'):
+            required[f'rebalance_evidence.e6_survivors[{tag}].{key}'] = row.get(key)
+    rbe_best = rbe.get('best_looking_cell') or {}
+    for key in ('criterion', 'period_label', 'n', 'decisions_in_regime', 'net',
+                'zero_cost_net', 'exposure_paired_excess', 'annual_turnover',
+                'annual_cost', 'e6_pass', 'beats_pool_zero_excess',
+                'beats_best_seed', 'beats_seed_count', 'beats_seed_of',
+                'control_zero_cost_best'):
+        required[f'rebalance_evidence.best_looking_cell.{key}'] = rbe_best.get(key)
 
     checked = []
     # the circuit breaker's own counters: a counter above its own maximum, a
@@ -2031,6 +2178,85 @@ def render_html(payload: dict) -> str:
         '  </table>\n'
         f'  <p class="caveat">{html.escape(str(pce.get("note") or ""))}</p>\n'
         f'  <p class="caveat">⚠️ {html.escape(str(pce.get("caveat") or ""))}</p>\n'
+        '</section>')
+
+    # ---- the rebalance period and the E6 turnover cap (D025)
+    rbe = payload.get('rebalance_evidence') or {}
+    rbe_best = rbe.get('best_looking_cell') or {}
+    rbe_surv_rows = ''
+    for s in (rbe.get('e6_survivors') or []):
+        rbe_surv_rows += (
+            f'<tr><th class="rowhead">{html.escape(str(s.get("criterion") or ""))}／'
+            f'{html.escape(str(s.get("period_label") or ""))}／N={s.get("n")}</th>'
+            f'<td class="num {_dir(s.get("net"))}">{_pct(s.get("net"))}</td>'
+            f'<td class="num">{s.get("annual_turnover")}x</td>'
+            f'<td class="num">{_pct(s.get("annual_cost"))}</td></tr>')
+    rebalance_block = (
+        '<section>\n'
+        '  <h2>再平衡週期與 E6 換手上限（第二十五輪的實測）</h2>\n'
+        f'  <p class="muted">{html.escape(str(rbe.get("decision") or ""))}。'
+        f'母體 {html.escape(str(rbe.get("mother_population_class") or ""))}、'
+        f'{rbe.get("seeds")} seeds、{html.escape(str(rbe.get("seed_style") or ""))}，'
+        f'{rbe.get("cells")} 格（{html.escape(str(rbe.get("regime") or ""))}）。</p>\n'
+        '  <table>\n'
+        '    <thead><tr><th class="rowhead">項目</th><th>數值</th></tr></thead>\n'
+        '    <tbody>'
+        f'<tr><th class="rowhead">通過年化換手 ≤ {rbe.get("e6_cap")}x 的格數</th>'
+        f'<td class="num">{rbe.get("e6_pass_12x")}／{rbe.get("cells")}</td></tr>'
+        f'<tr><th class="rowhead">通過年化換手 ≤ {rbe.get("e6_strict")}x 的格數</th>'
+        f'<td class="num">{rbe.get("e6_pass_8x")}／{rbe.get("cells")}</td></tr>'
+        f'<tr><th class="rowhead">通過上限且淨報酬為正</th>'
+        f'<td class="num">{rbe.get("e6_pass_and_net_positive")}／{rbe.get("cells")}</td></tr>'
+        f'<tr><th class="rowhead">本輪年化換手範圍</th>'
+        f'<td class="num">{rbe.get("turnover_min")}x～{rbe.get("turnover_max")}x'
+        f'（中位 {rbe.get("turnover_median")}x）</td></tr>'
+        f'<tr><th class="rowhead">每日／5 日／20 日網格的年化換手範圍</th>'
+        f'<td class="num">{rbe.get("turnover_grid_20d_min")}x～'
+        f'{rbe.get("turnover_grid_20d_max")}x</td></tr>'
+        '</tbody>\n'
+        '  </table>\n'
+        f'  <p>通過 {rbe.get("e6_cap")}x 上限的每一格：</p>\n'
+        '  <table>\n'
+        '    <thead><tr><th class="rowhead">準則／週期／N</th><th>淨報酬</th>'
+        '<th>年化換手</th><th>年化成本</th></tr></thead>\n'
+        f'    <tbody>{rbe_surv_rows}</tbody>\n'
+        '  </table>\n'
+        f'  <p>實測買進次數是「決策次數 × N」的 {rbe.get("exit_driven_ratio_min")}～'
+        f'{rbe.get("exit_driven_ratio_max")} 倍（中位 {rbe.get("exit_driven_ratio_median")}x）。</p>\n'
+        f'  <p>平均持有 {rbe.get("avg_holding_min")}～{rbe.get("avg_holding_max")} 個交易日'
+        f'（中位 {rbe.get("avg_holding_median")}），小於再平衡週期 60／120 個交易日。</p>\n'
+        f'  <p>規則裡「持有滿 {rbe.get("hold_cap_sessions")} 個交易日」的上限是真正在換手的人，'
+        '不是再平衡週期。</p>\n'
+        '  <table>\n'
+        '    <thead><tr><th class="rowhead">項目</th><th>數值</th></tr></thead>\n'
+        '    <tbody>'
+        f'<tr><th class="rowhead">最好看的一格</th>'
+        f'<td>{html.escape(str(rbe_best.get("criterion") or ""))}／'
+        f'{html.escape(str(rbe_best.get("period_label") or ""))}／N={rbe_best.get("n")}</td></tr>'
+        f'<tr><th class="rowhead">它的淨報酬</th>'
+        f'<td class="num {_dir(rbe_best.get("net"))}">{_pct(rbe_best.get("net"))}</td></tr>'
+        f'<tr><th class="rowhead">它的零成本淨</th>'
+        f'<td class="num">{_pct(rbe_best.get("zero_cost_net"))}</td></tr>'
+        f'<tr><th class="rowhead">它的曝險配對超額</th>'
+        f'<td class="num">{_pct(rbe_best.get("exposure_paired_excess"))}</td></tr>'
+        f'<tr><th class="rowhead">它是否通過 {rbe.get("e6_cap")}x 上限</th>'
+        f'<td>{"是" if rbe_best.get("e6_pass") else "否"}'
+        f'（年化換手 {rbe_best.get("annual_turnover")}x）</td></tr>'
+        f'<tr><th class="rowhead">它一年有幾次決策</th>'
+        f'<td class="num">{rbe_best.get("decisions_in_regime")}</td></tr>'
+        f'<tr><th class="rowhead">它贏過幾個隨機抽</th>'
+        f'<td class="num">{rbe_best.get("beats_seed_count")}／{rbe_best.get("beats_seed_of")}</td></tr>'
+        f'<tr><th class="rowhead">同池隨機抽的最好一個（零成本）</th>'
+        f'<td class="num">{_pct(rbe_best.get("control_zero_cost_best"))}</td></tr>'
+        '</tbody>\n'
+        '  </table>\n'
+        f'  <p>虛無假設下一格贏過全部 30 個隨機抽的機率是 '
+        f'{_pct(rbe.get("null_p_one_cell_beats_30"))}；挑過 40 格之後，'
+        f'至少有一格達 30/30 的機率是 {_pct(rbe.get("null_p_40_cells"))}。</p>\n'
+        f'  <p>兩個網格合計 100 格，實際出現 {rbe.get("observed_hits_total")} 格 30/30，'
+        f'純幸運的期望值是 {rbe.get("null_expected_total")} 格。</p>\n'
+        f'  <p class="caveat">{html.escape(str(rbe.get("note") or ""))}</p>\n'
+        f'  <p class="caveat">⚠️ {html.escape(str(rbe.get("caveat") or ""))}</p>\n'
         '</section>')
 
     position_rows = []
@@ -2742,6 +2968,7 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
   <table><tbody>{rules_rows}</tbody></table>
 </section>
 {position_count_block}
+{rebalance_block}
 <section>
   <h2>目前部位</h2>
   <table>
