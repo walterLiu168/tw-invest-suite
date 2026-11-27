@@ -75,8 +75,13 @@ RULES = {
 # 2026-11-25.  AIV2 is Walter's 2026-11-26 decision:
 #
 #   * MDD tolerance on the survive line   25% -> 40%
-#   * stop loss                           -12% -> -20%
-#   * everything else (kill switch periods, window, exits, costs) unchanged
+#   * kill switch                         not implemented -> circuit breaker
+#   * fill model                          FILL-CLOSE -> FILL-NEXT-OPEN (see below)
+#   * stop loss                           -12%, unchanged - the 2026-11-26 eleventh
+#                                         round moved -20% back to -12% after the
+#                                         70-day engine showed -12% was the
+#                                         better half of that axis
+#   * everything else (window, exits, costs) unchanged
 #
 # AIV2 also overturns R1: odd lots (1-999 shares) are traded 9:00-13:30 with
 # limit ROD orders only, and an odd-lot trade price is NOT an opening or
@@ -1728,8 +1733,12 @@ def build(date: str) -> dict:
             'AIV1_FILL-NEXT-OPEN': aiv1_open,
             'AIV2_FILL-CLOSE': aiv2_close,
             'AIV2_FILL-NEXT-OPEN': aiv2_open,
-            'note': ('同一段母體、同一個基準（BENCH-v2）。AIV1→AIV2 只改 MDD 容許 25%→40% 與停損 −12%→−20%；'
-                     'FILL-CLOSE→FILL-NEXT-OPEN 只改成交價（可執行口徑）。'
+            'note': ('同一段母體、同一個基準（BENCH-v2）。AIV1→AIV2 改的是 MDD 容許 '
+                     f'{POLICIES["AIV1"]["mdd_tolerance"] * 100:.0f}%→{POLICIES["AIV2"]["mdd_tolerance"] * 100:.0f}%'
+                     ' 與 kill switch（無→熔斷器，2026-11-26 起實作）；'
+                     f'兩版停損都是 −{abs(POLICIES["AIV2"]["stop_loss"]) * 100:.0f}%'
+                     '（2026-11-26 第十一輪已由 −20% 改回 −12%，那一輪之前的規則文字與實作不一致）。'
+                     'FILL-CLOSE→FILL-NEXT-OPEN 是另一個軸，只改成交價（可執行口徑）。'
                      'FILL-CLOSE 只有整股做得到（收盤集合競賣），零股做得到的是 FILL-NEXT-OPEN。'),
         },
         'walter_account': {
@@ -2480,8 +2489,10 @@ def render_html(payload: dict) -> str:
             switch_note = (f'<p class="caveat">⚠️ {html.escape(version_note)}：'
                            f'live 段每一天用「當日生效的規則版本」判定，沒有回溯套用。'
                            f'切換日 {html.escape(str(payload.get("policy_switch_date") or ""))}。'
-                           f'（AIV1：停損 −12%、MDD 容許 25%、收盤成交；'
-                           f'AIV2：停損 −20%、MDD 容許 40%、次日開盤成交）</p>')
+                           f'（AIV1：停損 −{abs(POLICIES["AIV1"]["stop_loss"]) * 100:.0f}%、'
+                           f'MDD 容許 {POLICIES["AIV1"]["mdd_tolerance"] * 100:.0f}%、收盤成交；'
+                           f'AIV2：停損 −{abs(POLICIES["AIV2"]["stop_loss"]) * 100:.0f}%、'
+                           f'MDD 容許 {POLICIES["AIV2"]["mdd_tolerance"] * 100:.0f}%、次日開盤成交）</p>')
         old_live = payload.get('live_metrics_published_days_only') or {}
         old_live_row = ''
         if old_live:
@@ -2554,31 +2565,58 @@ def render_html(payload: dict) -> str:
     kill = payload.get('kill_switch') or {}
     # the live account's first live day under the counterfactual: it did not
     # trade at all, so its "0.00%" is not a strategy result
+    # Two counterfactuals live here, and they must not be confused with the real
+    # live account (whose own breaker is still CLOSED, 0 blocked days):  the
+    # circuit breaker as implemented, and the legacy "never resume" control.
     kill_live_day = {}
+    kill_never_day = {}
     for row in kill.get('comparison') or []:
         if (row.get('base') or '').startswith('AIV2') and row.get('pool', '').startswith('live'):
             k = row.get('kill') or {}
-            kill_live_day = {
+            entry = {
                 'mode': row.get('mode'),
                 'first_trigger': k.get('first_trigger'),
+                'last_trigger': k.get('last_trigger'),
+                'next_half_open': k.get('next_half_open'),
                 'blocked_days': k.get('blocked_days'),
+                'tradable_days': k.get('tradable_days'),
+                'breaker_sessions': k.get('breaker_sessions'),
                 'live_net': row.get('live_net'),
                 'live_excess': row.get('live_excess'),
                 'live_sessions': row.get('live_sessions'),
             }
+            mode = row.get('mode') or ''
+            if mode.startswith('熔斷器'):
+                kill_live_day = entry
+            elif mode.startswith('一旦觸發'):
+                kill_never_day = entry
     kill_first_caveat = ''
-    if kill_live_day:
+    if kill_live_day or kill_never_day:
         live_market = (live.get('benchmark_return')
                        if isinstance(live, dict) else None)
+        parts = []
+        if kill_live_day:
+            parts.append(
+                '現行熔斷器在回溯段自 '
+                f'{html.escape(str(kill_live_day.get("first_trigger") or "—"))} 起停止進場、'
+                f'停了 <strong>{kill_live_day.get("blocked_days", 0)} 個交易日</strong>'
+                f'（下一個半開日 {html.escape(str(kill_live_day.get("next_half_open") or "—"))}）')
+        if kill_never_day:
+            parts.append(
+                '「一旦觸發就永不恢復」的對照組停了 '
+                f'<strong>{kill_never_day.get("blocked_days", 0)} 個交易日</strong>'
+                f'（該組 {kill_never_day.get("breaker_sessions", 0)} 個 session 中可交易 '
+                f'{kill_never_day.get("tradable_days", 0)} 天）')
+        ref = kill_live_day or kill_never_day
         kill_first_caveat = (
-            '⚠️ <strong>kill switch 開啟時，live 帳戶自 '
-            f'{html.escape(str(kill_live_day.get("first_trigger") or "—"))} 起就停止進場</strong>'
-            f'（{html.escape(str(kill_live_day.get("mode") or ""))} 模式）；'
-            'live 段第一天的 '
-            f'<strong>{_pct(kill_live_day.get("live_net"))} 是「沒有下單」，不是策略賺到</strong>'
-            f'（同期市場 {_pct(live_market)}，那 {_pp(kill_live_day.get("live_excess"))} 的表面超額全部來自空倉）。'
-            f'70 個交易日裡有 <strong>{kill_live_day.get("blocked_days", 0)} 天</strong>停止進場。'
-            '<strong>這是 Walter 照單下單前必須知道的事：他的帳戶初期可能整段不交易。</strong>')
+            '⚠️ <strong>若這個保護從記錄第一天就在運作（反事實對照組，不是實際發生過的事）</strong>：'
+            + '；'.join(parts) + '。'
+            '該組 live 段第一天的 '
+            f'<strong>{_pct(ref.get("live_net"))} 是「沒有下單」，不是策略賺到</strong>'
+            f'（同期市場 {_pct(live_market)}，那 {_pp(ref.get("live_excess"))} 的表面超額全部來自空倉）。'
+            '<strong>真正的 live 帳戶尚未動作過</strong>（它的熔斷器仍在 CLOSED、停止進場 0 天；'
+            'live 段還不夠一個 20 天判定視窗）。'
+            '<strong>但 Walter 照單下單前必須知道：這個機制一旦動作，他的帳戶初期可能整段不交易。</strong>')
     kill_status_rows = ''
     for account, rows in (('live 帳戶', kill.get('live_account') or []),
                           ('影子帳 H3', kill.get('shadow_account') or [])):
