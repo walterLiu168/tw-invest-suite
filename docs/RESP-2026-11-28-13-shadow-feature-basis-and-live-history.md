@@ -294,6 +294,29 @@ D042 的端點規則目前只在 `scripts/market_screen.py` 實作；`pattern_cl
 - `2026-09-01`／`2026-09-02` 的 `score` 本來就是 NULL、`market_cap` 是真值 → 那兩場只有特徵值與 `close_at_pick` 需要修。
 - 執行前提：**一句明確的授權**（見 §8）。
 
+**執行器已經備妥並進了版控**（不是只有一份計畫）：
+
+| 檔案 | 用途 |
+| --- | --- |
+| `scripts/repair_misaligned_picks.py` | 執行器：預設乾跑、`--verify` 漂移檢查、`--write` 套用、`--rollback` 回滾 |
+| `scripts/repair_misaligned_picks_plan.json` | 72 列計畫＋每列的 before 值（＝回滾資料）＋08-31 的 24 列佔位值清單 |
+| `tests/test_repair_misaligned_picks.py` | 12 項單元測試：DECIMAL 字面值、漂移偵測（值變／變 NULL／列不見）、SQL 形狀（WHERE 必須帶舊值）、計畫檔完整性 |
+
+```powershell
+# 乾跑（零寫入）
+C:\Python314\python.exe -X utf8 scripts\repair_misaligned_picks.py
+# 漂移檢查（有漂移就回 1）
+C:\Python314\python.exe -X utf8 scripts\repair_misaligned_picks.py --verify
+# 套用（需要 Walter 的一句明確授權；單一交易、寫入後在同一交易內回讀驗證、附回滾檔）
+C:\Python314\python.exe -X utf8 scripts\repair_misaligned_picks.py --write
+# 回滾
+C:\Python314\python.exe -X utf8 scripts\repair_misaligned_picks.py --rollback scripts\repair_misaligned_picks_rollback.json
+```
+
+四道閘門：① 計畫檔必須存在且列數相符；② 每列的現值必須仍等於計畫的 before 值（有人改過就整批拒絕）；③ 每個 UPDATE 的 WHERE 帶著舊值，所以檢查到寫入之間被動過的列會被資料庫拒絕；④ 寫入後在同一交易內回讀比對，不符就整批 rollback。執行器本身**不能**授權自己——授權是人的事。
+
+寫入這兩個新檔案**不影響**今晚的發布：它們不在 `SOURCE_FILES`／`REPO_SOURCE_FILES` 裡（`source_hashes()` 只雜湊指定的 76 個條目），稽核的 runtime 一致性檢查也只看 4 個特定檔名。
+
 ---
 
 ## 8. 這一輪問的四題（全部是逾時自動選出的，不算授權）
