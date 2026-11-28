@@ -12,6 +12,12 @@ import db_client as db
 import market_screen as ms
 
 
+def _fresh_endpoints(tickers):
+    """The D042 endpoint rule sees every fixture ticker as still trading."""
+    return {label: {t: '2026-09-17' for t in tickers}
+            for label in ('ret_60d', 'ret_120d', 'ret_240d', 'ret_500d')}
+
+
 class ReturnEndpointTests(unittest.TestCase):
     def test_actual_sql_excludes_future_zero_prices_and_preserves_missing_history(self):
         connection = sqlite3.connect(':memory:')
@@ -52,6 +58,7 @@ class ReturnEndpointTests(unittest.TestCase):
              patch.object(ms.db,'all_latest_chipscore',return_value={}), \
              patch.object(ms.db,'all_latest_features',return_value={}), \
              patch.object(ms.db,'long_term_returns_batch',return_value=returns) as loaded, \
+             patch.object(ms,'_endpoint_data',return_value=(_fresh_endpoints(['1100','1101','1102','1103','1104','1105']), {}, [])), \
              patch.object(ms,'enrich_news_for_picks'), patch.object(ms.zen,'analyze',side_effect=ValueError('fixture')), \
              redirect_stdout(StringIO()):
             result = ms.screen_market()
@@ -82,6 +89,7 @@ class ReturnEndpointTests(unittest.TestCase):
              patch.object(ms.db,'all_latest_chipscore',return_value={}), \
              patch.object(ms.db,'all_latest_features',return_value={}), \
              patch.object(ms.db,'long_term_returns_batch',return_value=returns), \
+             patch.object(ms,'_endpoint_data',return_value=(_fresh_endpoints(['1100','1101','1102','1103']), {}, [])), \
              patch.object(ms,'enrich_news_for_picks'), patch.object(ms.zen,'analyze',side_effect=ValueError('fixture')), \
              redirect_stdout(StringIO()):
             result = ms.screen_market()

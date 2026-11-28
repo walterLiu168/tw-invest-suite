@@ -19,7 +19,9 @@ Batch queries for speed (1,943 stocks × per-stock lookups = slow).
 import os
 import sys
 import math
+from bisect import bisect_right
 from dataclasses import dataclass, replace, field
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -150,12 +152,118 @@ def enrich_from_features_map(c: Candidate, feat_map: Dict[str, Dict]) -> None:
                       if ratio is not None and math.isfinite(float(ratio)) and float(ratio) >= 0 else None)
 
 
+# ---------- D042 endpoint rule ----------
+# Walter, 2026-11-26 (D042 §3): the endpoint of a long-horizon return must be
+# the most recent close within 30 TRADING days before the cutoff.  A longer
+# gap means the stock was not trading, so the number is not an e60/e120/e240/
+# e500 return at all -- it is "the return since it last traded".  Such a
+# feature is missing, not a number.
+#
+# The rule is checked on the market's own session dates (the dates
+# daily_data2_full actually has rows for), not on the hardcoded TWSE holiday
+# calendar: that calendar is verified for 2026 only, while the 500-day cutoff
+# reaches back into 2024.
+#
+# "The endpoint is at most 30 sessions old" and "the ticker still traded inside
+# the last 30 sessions before the cutoff" are the same statement, so the check
+# needs no endpoint date: a ticker with a row in that window traded, and its
+# last close on or before the cutoff is therefore at most 30 sessions old.
+MAX_STALE_SESSIONS = 30
+RETURN_HORIZONS = (60, 120, 240, 500)
+SESSION_LOOKBACK_DAYS = 800          # enough history to date the oldest endpoint
+
+
+def _market_sessions(cur, target_date: str) -> List[str]:
+    """Every date the market itself traded, ascending."""
+    start = (datetime.strptime(target_date, "%Y-%m-%d")
+             - timedelta(days=SESSION_LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+    cur.execute("""SELECT DISTINCT Date FROM daily_data2_full
+                   WHERE Date >= %s AND Date <= %s ORDER BY Date""", (start, target_date))
+    return [str(r["Date"])[:10] for r in cur.fetchall()]
+
+
+def _fresh_endpoints(cur, cutoff: str, window_start: str) -> Dict[str, str]:
+    """The endpoint date of every ticker that still traded in the window.
+
+    The window is the last 30 market sessions before the cutoff.  A ticker
+    without a row in it did not trade there, so its endpoint is older than the
+    rule allows and its feature is missing.
+    """
+    cur.execute("""SELECT Ticker, MAX(Date) AS endpoint FROM daily_data2_full
+                   WHERE Date >= %s AND Date <= %s AND Close > 0
+                   GROUP BY Ticker""", (window_start, cutoff))
+    return {str(r["Ticker"]): str(r["endpoint"])[:10] for r in cur.fetchall() if r.get("endpoint")}
+
+
+def apply_endpoint_rule(returns: Dict[str, Dict[str, float]],
+                        endpoints: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, float]]:
+    """Drop returns whose endpoint is more than 30 market sessions old.
+
+    `returns`   {ticker: {label: value}}  from db.long_term_returns_batch
+    `endpoints` {label: {ticker: endpoint_date}} for the tickers that traded
+                 inside the 30 sessions before that label's cutoff
+    """
+    out: Dict[str, Dict[str, float]] = {}
+    for ticker, values in returns.items():
+        kept: Dict[str, float] = {}
+        for label, value in values.items():
+            if endpoints.get(label, {}).get(ticker):
+                kept[label] = value
+        out[ticker] = kept
+    return out
+
+
+def _endpoint_data(target_date: str):
+    """Fresh endpoints, cutoffs and market sessions for the D042 rule.
+
+    Kept apart from the rule itself so the rule can be tested without a
+    database.
+    """
+    end = datetime.strptime(target_date, "%Y-%m-%d")
+    cutoffs = {f"ret_{days}d": (end - timedelta(days=days)).strftime("%Y-%m-%d")
+               for days in RETURN_HORIZONS}
+    with db.get_cursor() as cur:
+        sessions = _market_sessions(cur, target_date)
+        endpoints: Dict[str, Dict[str, str]] = {}
+        for label, cutoff in cutoffs.items():
+            i = bisect_right(sessions, cutoff)
+            if i <= 0:
+                endpoints[label] = {}
+                continue
+            window_i = (i - 1) - MAX_STALE_SESSIONS
+            window_start = sessions[window_i] if window_i >= 0 else sessions[0]
+            found = _fresh_endpoints(cur, cutoff, window_start)
+            if not found:
+                raise RuntimeError(
+                    f"endpoint rule: no ticker traded between {window_start} and {cutoff}")
+            endpoints[label] = found
+    return endpoints, cutoffs, sessions
+
+
+def long_term_returns_with_rule(tickers: List[str], target_date: str) -> Dict[str, Dict[str, float]]:
+    """Long-horizon returns with D042's endpoint rule applied."""
+    returns = db.long_term_returns_batch(tickers, target_date)
+    if not tickers:
+        return returns
+    endpoints, _cutoffs, _sessions = _endpoint_data(target_date)
+    kept = apply_endpoint_rule(returns, endpoints)
+    dropped = sum(len(v) - len(kept.get(t, {})) for t, v in returns.items())
+    print(f"      D042 endpoint rule: {dropped} feature value(s) became missing "
+          f"(endpoint older than {MAX_STALE_SESSIONS} market sessions)", flush=True)
+    return kept
+
+
 def enrich_long_term_returns(candidates: List[Candidate], target_date: str) -> None:
-    """Compute 60d/120d/240d/500d returns from daily_data2_full in batch."""
+    """Compute 60d/120d/240d/500d returns from daily_data2_full in batch.
+
+    D042: an endpoint more than 30 trading days before the cutoff makes the
+    feature missing -- the stock was not trading, so the number would not be
+    an e60/e120/e240/e500 return.
+    """
     if not candidates:
         return
     tickers = [c.ticker for c in candidates]
-    returns = db.long_term_returns_batch(tickers, target_date)
+    returns = long_term_returns_with_rule(tickers, target_date)
     for c in candidates:
         ret = returns.get(c.ticker, {})
         c.excess_return_60d = ret.get("ret_60d")
@@ -266,6 +374,7 @@ def pick_long_term(candidates: List[Candidate], n: int) -> List[Candidate]:
     for c in candidates:
         c.score = scores[c.ticker]
         c.score_details = {'version': 'long_percentile_v1', 'return_definition': db.RETURN_DEFINITION,
+                           'endpoint_rule': f'D042_max_stale_sessions_{MAX_STALE_SESSIONS}',
                            'weights': {'market_cap': 0.5, 'price_return_240d': 0.3,
                                        'price_return_120d': 0.1, 'price_return_60d': 0.1},
                            'inputs': {'market_cap': c.market_cap, 'price_return_240d': c.excess_return_240d,
