@@ -34,6 +34,7 @@ import html
 import json
 import statistics
 import sys
+import bisect
 from collections import Counter
 from pathlib import Path
 
@@ -2159,6 +2160,37 @@ def _shadow_concentration(shadow_result: dict) -> dict:
     }
 
 
+def _session_before(sessions: list, date: str):
+    """The last session strictly before `date`; None when there is none."""
+    i = bisect.bisect_left(sessions, date)
+    return sessions[i - 1] if i > 0 else None
+
+
+def _check_valuation_sample_bounds(payload: dict):
+    """Row 13's sample can never exceed the engine's own held-position count.
+
+    The nested checks on the sample's own fields are satisfied by a padded
+    definition as well - the draft that treated every trade as a position
+    (3,220 days) passed all of them - so the sample is also tied to the
+    replay the page prints in row 8: the engine marks a position to market
+    after it trades, so it never held a position on the session a sell filled
+    on, and the sample must not count that session either.
+    """
+    for track in ('account', 'shadow'):
+        vs = (payload.get('valuation_sample') or {}).get(track) or {}
+        days = vs.get('position_days')
+        if days is None:
+            continue
+        curve = (payload.get('equity') if track == 'account'
+                 else (payload.get('shadow_track') or {}).get('equity')) or []
+        engine_days = sum(int(p.get('positions') or 0) for p in curve)
+        if engine_days and days > engine_days:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: position_days({days}) is above the '
+                f"engine's own mark-to-market count({engine_days}) - the sample "
+                f'counts sessions the engine never held the position for')
+
+
 def _valuation_sample(trades: list, sessions: list, closes: dict) -> dict:
     """How many chances the valuation fallback had, and how many it lost.
 
@@ -2179,6 +2211,15 @@ def _valuation_sample(trades: list, sessions: list, closes: dict) -> dict:
     The live split is by session, not by entry: a position opened before
     live_start and still held inside the live window is a live
     position-day.
+
+    The last held session of a closed interval is the session BEFORE the
+    one the sell filled on.  The engine sells first and marks to market
+    after, so on the session a position is closed it is already gone and
+    the valuation fallback never gets a chance there.  Counting that
+    session inflated the sample by one day per closed position - 46 days
+    on the live account - and the page then contradicted itself: row 8
+    counts the positions the engine actually held (386) while row 13
+    claimed 432.  It is the same quantity, so the two have to agree.
     """
     session_list = [str(s) for s in (sessions or [])]
     queues = {}
@@ -2193,7 +2234,8 @@ def _valuation_sample(trades: list, sessions: list, closes: dict) -> dict:
         elif action == 'sell':
             queue = queues.get(ticker) or []
             if queue:
-                intervals.append((ticker, queue.pop(0), trade_date))
+                intervals.append((ticker, queue.pop(0),
+                                  _session_before(session_list, trade_date)))
     last = session_list[-1] if session_list else None
     for ticker, queue in queues.items():
         for entry in queue:
@@ -2204,6 +2246,8 @@ def _valuation_sample(trades: list, sessions: list, closes: dict) -> dict:
     live_positions = 0
     examples = []
     for ticker, entry, exit_date in intervals:
+        if exit_date is None:
+            continue
         held_live = False
         for d in session_list:
             if d < entry:
@@ -2273,7 +2317,9 @@ def _valuation_row(sample: dict) -> str:
             f'{shadow_note}'
             '<strong>樣本怎麼算的</strong>：一個部位一個區間'
             '（買進→賣出；還沒賣出的算到樣本最後一天），'
-            '每一個持有日算一個「部位×交易日」。'
+            '每一個持有日算一個「部位×交易日」；'
+            '<strong>賣出成交那一場不算持有日</strong>'
+            '（引擎那場收盤前就把部位移出帳本，估值後備在那場沒有機會）。'
             '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。')
 
 
@@ -2736,6 +2782,13 @@ def check_page_numbers(payload: dict) -> list[str]:
             raise RenderAssertionError(
                 f'valuation_sample.{track}: live_positions({live_positions}) is '
                 f'above positions({positions})')
+    # the sample counts the sessions the engine actually held the position for.
+    # It can never be larger than the engine's own mark-to-market count.  The
+    # nested checks above are satisfied by a padded definition as well - the
+    # draft that treated every trade as a position (3,220 days) passed all of
+    # them - so this is the check that ties row 13 to the engine, and to the
+    # position count row 8 prints from the same replay.
+    _check_valuation_sample_bounds(payload)
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement

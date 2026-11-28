@@ -8,6 +8,12 @@ the sample, so the days after a position was sold were counted again and
 again (2,788 of the 3,220 pairs were never held days).  The real sample is
 one interval per position: buy -> sell, or buy -> the last session.
 
+The session a sell filled on is NOT a held day: the engine sells first and
+marks to market after, so the position is already gone by then and the
+valuation fallback never gets a chance on that session.  Counting it made
+the sample 46 days larger than the engine's own mark-to-market count and
+put 432 on row 13 while row 8 printed 386 for the same quantity.
+
     python -m unittest tests.test_valuation_sample_disclosure
 """
 import io
@@ -42,9 +48,20 @@ class ValuationSample(unittest.TestCase):
                   trade('sell', '2330', '2026-01-06')]
         out = ai_ledger._valuation_sample(trades, SESSIONS, closes_for(['2330']))
         self.assertEqual(out['positions'], 1)
-        # 01-02, 01-05, 01-06 - the two sessions after the exit are not held
-        self.assertEqual(out['position_days'], 3)
+        # 01-02 and 01-05: the engine had already sold the position on 01-06
+        # before it marked to market, so 01-06 is not a held day and neither
+        # are the sessions after it
+        self.assertEqual(out['position_days'], 2)
         self.assertEqual(out['without_close'], 0)
+
+    def test_the_session_a_sell_filled_on_is_not_a_held_day(self):
+        trades = [trade('buy', '2330', '2026-01-02'),
+                  trade('sell', '2330', '2026-01-06')]
+        out = ai_ledger._valuation_sample(trades, SESSIONS, closes_for(['2330']))
+        # the engine's own count for this replay: the position existed on
+        # 01-02 and 01-05 and was gone on 01-06
+        self.assertEqual(out['position_days'], 2)
+        self.assertLess(out['position_days'], len(SESSIONS))
 
     def test_an_open_position_runs_to_the_last_session(self):
         out = ai_ledger._valuation_sample([trade('buy', '2330', '2026-01-02')],
@@ -58,8 +75,9 @@ class ValuationSample(unittest.TestCase):
                   trade('sell', '2330', '2026-01-06')]
         out = ai_ledger._valuation_sample(trades, SESSIONS, closes_for(['2330']))
         self.assertEqual(out['positions'], 2)
-        # closed interval 01-02 -> 01-06 (3 days) plus the open one 01-05 -> 01-08 (4)
-        self.assertEqual(out['position_days'], 7)
+        # closed interval 01-02 -> 01-05 (2 days, the sell filled on 01-06)
+        # plus the open one 01-05 -> 01-08 (4)
+        self.assertEqual(out['position_days'], 6)
 
     def test_a_missing_close_is_the_fallback_firing(self):
         closes = closes_for(['2330'])
@@ -67,7 +85,7 @@ class ValuationSample(unittest.TestCase):
         trades = [trade('buy', '2330', '2026-01-02'),
                   trade('sell', '2330', '2026-01-06')]
         out = ai_ledger._valuation_sample(trades, SESSIONS, closes)
-        self.assertEqual(out['position_days'], 3)
+        self.assertEqual(out['position_days'], 2)
         self.assertEqual(out['without_close'], 1)
         self.assertEqual(out['examples'], [{'ticker': '2330', 'date': '2026-01-05'}])
 
@@ -101,10 +119,10 @@ class ValuationSample(unittest.TestCase):
 
 class ValuationRow(unittest.TestCase):
     def sample(self, **over):
-        account = {'positions': 51, 'position_days': 432, 'without_close': 0,
+        account = {'positions': 51, 'position_days': 386, 'without_close': 0,
                    'live_positions': 0, 'live_position_days': 0,
                    'live_without_close': 0}
-        shadow = {'positions': 28, 'position_days': 210, 'without_close': 0,
+        shadow = {'positions': 33, 'position_days': 265, 'without_close': 0,
                   'live_positions': 0, 'live_position_days': 0,
                   'live_without_close': 0}
         account.update(over.get('account') or {})
@@ -113,10 +131,14 @@ class ValuationRow(unittest.TestCase):
 
     def test_the_row_carries_the_measurement(self):
         text = ai_ledger._valuation_row(self.sample())
-        self.assertIn('432 個「部位×交易日」（51 個部位）', text)
-        self.assertIn('210 個「部位×交易日」（28 個部位）', text)
+        self.assertIn('386 個「部位×交易日」（51 個部位）', text)
+        self.assertIn('265 個「部位×交易日」（33 個部位）', text)
         self.assertIn('0 次觸發', text)
         self.assertIn('樣本怎麼算的', text)
+
+    def test_the_row_says_the_sell_session_is_not_a_held_day(self):
+        text = ai_ledger._valuation_row(self.sample())
+        self.assertIn('賣出成交那一場不算持有日', text)
 
     def test_an_empty_live_window_says_so(self):
         text = ai_ledger._valuation_row(self.sample())
@@ -137,6 +159,41 @@ class ValuationRow(unittest.TestCase):
 
     def test_no_sample_says_so(self):
         self.assertIn('沒有量到估值後備的樣本', ai_ledger._valuation_row({}))
+
+
+class ValuationSampleBounds(unittest.TestCase):
+    """The sample is tied to the engine, not only to its own nested fields.
+
+    The nested checks (position_days >= positions, without_close <=
+    position_days, ...) are satisfied by a padded definition too - the draft
+    that counted every trade as a position (3,220 days) passed all of them.
+    What they do not catch is a sample larger than the engine's own
+    mark-to-market count, which is what the 432-vs-386 contradiction was.
+    """
+
+    def payload(self, days, engine_days=2):
+        return {
+            'valuation_sample': {
+                'account': {'position_days': days},
+                'shadow': {'position_days': days},
+            },
+            'equity': [{'positions': engine_days}, {'positions': engine_days}],
+            'shadow_track': {'equity': [{'positions': engine_days}]},
+        }
+
+    def test_a_padded_sample_is_blocked(self):
+        with self.assertRaises(ai_ledger.RenderAssertionError):
+            ai_ledger._check_valuation_sample_bounds(self.payload(3220))
+
+    def test_the_pre_fix_sample_would_be_blocked(self):
+        with self.assertRaises(ai_ledger.RenderAssertionError):
+            ai_ledger._check_valuation_sample_bounds(self.payload(432, engine_days=386))
+
+    def test_the_corrected_sample_passes(self):
+        ai_ledger._check_valuation_sample_bounds(self.payload(2, engine_days=2))
+
+    def test_an_absent_sample_is_not_an_error(self):
+        ai_ledger._check_valuation_sample_bounds({'equity': [{'positions': 1}]})
 
 
 class SourceHasNoHardcodedSample(unittest.TestCase):
