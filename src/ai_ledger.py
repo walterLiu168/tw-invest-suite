@@ -1692,6 +1692,10 @@ def build(date: str) -> dict:
         'live_metrics_published_days_only': old_live_total,
         'live_metrics': live_total,
         'rolling': rolling_row,
+        # the append-only live history files vs today's recomputation: the
+        # page prints this instead of naming dates in prose, which would go
+        # stale the moment the next session writes a file
+        'history_files': _history_files_vs_today(equity),
         'verdict': kind,
         'verdict_note': note,
         'live_verdict': live_kind,
@@ -1932,6 +1936,47 @@ def build(date: str) -> dict:
     }
 
 
+def _history_files_vs_today(equity: list) -> dict:
+    """Compare the append-only live history files with today's recomputation.
+
+    The live history is written once per session and never rewritten, so a file
+    written before a rule change keeps the equity that was published that day.
+    The page has to say which files are behind and by how much.  Naming the
+    dates in prose would go stale as soon as the next session writes a file,
+    so the comparison is measured here and printed from the measurement.
+
+    The canonical history directory is the published one (`public/data/
+    ai-ledger-history/`); that is where the page is published and where the
+    files live.
+    """
+    curve = {p.get('date'): p.get('equity') for p in (equity or [])}
+    hist_dir = ps.PUBLIC / 'data' / HISTORY_DIR
+    rows = []
+    try:
+        paths = sorted(hist_dir.glob('*.json'))
+    except OSError:
+        paths = []
+    for path in paths:
+        try:
+            data = ps.read_json(path)
+        except (OSError, ValueError):
+            continue
+        day = str(data.get('date') or path.stem)
+        points = data.get('equity') or []
+        published = points[-1].get('equity') if points else None
+        today = curve.get(day)
+        if published is None or today is None:
+            continue
+        rows.append({'date': day,
+                     'published_equity': float(published),
+                     'today_equity': float(today),
+                     'delta': float(today) - float(published),
+                     'rule_version': str(data.get('rule_version') or '')})
+    return {'rows': rows,
+            'stale': [r for r in rows if abs(r['delta']) > 0.005],
+            'directory': 'public/data/' + HISTORY_DIR}
+
+
 def write(date: str, public: Path) -> dict:
     payload = build(date)
     data_dir = public / 'data'
@@ -2096,6 +2141,12 @@ def check_page_numbers(payload: dict) -> list[str]:
     for track, counts in (('account', ps_account), ('shadow', ps_shadow)):
         for key in ('db', 'snapshot', 'missing'):
             required[f'price_source.{track}.{key}'] = counts.get(key)
+    # the live history files vs today's recomputation: the page prints these
+    # numbers, so they have to exist and they have to add up
+    hist = payload.get('history_files') or {}
+    for row in hist.get('rows') or []:
+        for key in ('published_equity', 'today_equity', 'delta'):
+            required[f'history_files.{row.get("date")}.{key}'] = row.get(key)
     for account, rows in (('live_account', (payload.get('kill_switch') or {}).get('live_account')),
                           ('shadow_account', (payload.get('kill_switch') or {}).get('shadow_account'))):
         for row in rows or []:
@@ -2181,6 +2232,18 @@ def check_page_numbers(payload: dict) -> list[str]:
             raise RenderAssertionError(
                 f'price_source.{track}: {snap} fill(s) priced from the published '
                 f'snapshot column; that path was removed in D070')
+    # the live history comparison: the delta the page prints has to be the
+    # difference of the two numbers it prints
+    for row in (payload.get('history_files') or {}).get('rows') or []:
+        published = row.get('published_equity')
+        today = row.get('today_equity')
+        delta = row.get('delta')
+        if published is None or today is None or delta is None:
+            continue
+        if abs((float(today) - float(published)) - float(delta)) > 0.005:
+            raise RenderAssertionError(
+                f'history_files.{row.get("date")}: delta {delta!r} is not '
+                f'{today!r} - {published!r}')
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -2557,6 +2620,25 @@ def render_html(payload: dict) -> str:
         '舊口徑是「每日收盤價格水位平均」（不是報酬），且把 <code>Close = 0</code> 的停牌列算成 −100%，'
         '讓市場看起來跌了 48%；新口徑是「等權日報酬鏈接」，母體與選股相同。')
 
+    # ---- the live history files vs today's recomputation, measured
+    hist = payload.get('history_files') or {}
+    hist_rows = hist.get('rows') or []
+    hist_stale = hist.get('stale') or []
+    if hist_stale:
+        history_lines = (
+            '<br>有落差的檔案（出版當天 → 今天重算）：'
+            + '<br>'.join(
+                f'{r.get("date")}：{_money(r.get("published_equity"))} → '
+                f'{_money(r.get("today_equity"))}'
+                f'（落差 {_money(r.get("delta"))}）'
+                for r in hist_stale)
+            + '<br>落差有<strong>兩個</strong>來源：那一筆錯位成交（D069）'
+              '與規則日曆的修正（D063：每個交易日都評估出場規則，見第 3 列）。')
+    elif hist_rows:
+        history_lines = '<br>目前沒有落差的歷史檔：每一個都與今天的重算一致。'
+    else:
+        history_lines = '<br>（目前沒有 live 歷史檔。）'
+
     disclosures = (
         '<section><h2>必須知道的事（揭露，不是辯護）</h2>'
         '<table><tbody>'
@@ -2703,11 +2785,12 @@ def render_html(payload: dict) -> str:
         f'<strong>{_num(ps_shadow.get("snapshot"))}</strong> 筆來自顯示欄位、'
         f'<strong>{_num(ps_shadow.get("missing"))}</strong> 筆因缺價而沒有成交。'
         '<strong>但 live 歷史檔沒有跟著改</strong>：'
-        '<code>public/data/ai-ledger-history/</code> 底下 11-25／11-26／11-27 三個檔案'
-        '寫的是<strong>修正前</strong>的權益（那一筆錯位成交還算在裡面）。'
-        '它們<strong>沒有被重寫</strong>——live 記錄的規則是「一場的紀錄永不重寫」，'
+        '<code>public/data/ai-ledger-history/</code> 底下的檔案寫的是'
+        '<strong>各自出版當天</strong>的權益；它們<strong>沒有被重寫</strong>'
+        '——live 記錄的規則是「一場的紀錄永不重寫」，'
         '要改寫已發布的前瞻紀錄是<strong>你的決定</strong>，不是程式自動做的事；'
-        '這一頁與 <code>public/data/ai-ledger.json</code> 已經是修正後的數字，'
+        + history_lines +
+        '<br>這一頁與 <code>public/data/ai-ledger.json</code> 已經是修正後的數字，'
         '要看修正後的 live 權益請以這一頁為準。</td></tr>'
         '<tr><th class="rowhead">13</th><td><strong>價格後備只有一種，而且從沒被用到</strong>：'
         '部位在某一天沒有收盤價時，帳本<strong>以成本價估值</strong>'
