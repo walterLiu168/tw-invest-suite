@@ -1542,6 +1542,13 @@ def build(date: str) -> dict:
     # how concentrated the shadow track's realised P&L is: measured, because
     # both the closed-trade count and the concentration move with the sample
     shadow_conc = _shadow_concentration(shadow_result)
+    # how many chances the valuation fallback (cost price) had on both
+    # tracks, and how many it lost: measured from the same two replays, so
+    # the page cannot quote a sample it did not count (see _valuation_sample)
+    valuation_sample = {
+        'account': _valuation_sample(result.get('trades') or [], sessions, closes),
+        'shadow': _valuation_sample(shadow_result.get('trades') or [], sessions, closes),
+    }
     shadow_total = metrics(shadow_equity, benchmark)
     shadow_live = [p for p in shadow_equity if p['date'] >= LIVE_START]
     shadow_live_total = segment_metrics(shadow_equity, benchmark, shadow_live)
@@ -1718,6 +1725,9 @@ def build(date: str) -> dict:
         # the positions the account actually held and the idle cash: measured
         # from the equity curve, so the page cannot quote a stale count
         'position_profile': position_profile,
+        # the valuation fallback's sample: one interval per position, counted
+        # from the same two replays, so the page cannot quote a stale count
+        'valuation_sample': valuation_sample,
         'verdict': kind,
         'verdict_note': note,
         'live_verdict': live_kind,
@@ -2149,6 +2159,124 @@ def _shadow_concentration(shadow_result: dict) -> dict:
     }
 
 
+def _valuation_sample(trades: list, sessions: list, closes: dict) -> dict:
+    """How many chances the valuation fallback had, and how many it lost.
+
+    The fallback marks a position to market with its entry price when the
+    database has no close for that ticker on that session.  Every session a
+    position was held is one chance, so the sample is one interval per
+    position: from its entry to its exit.
+
+    An earlier draft of this page quoted 3,220 "position x trading day"
+    pairs.  That count took every trade - buys and sells alike - as a
+    position that was held until the end of the sample, so the days after
+    a position was sold were counted again and again: 2,788 of the 3,220
+    pairs were never held days at all.  The label said one thing and the
+    count said another, and the count drifted with the sample.  It is
+    measured here instead, and so is the answer it supports: if a
+    position-day has no close, the fallback fired.
+
+    The live split is by session, not by entry: a position opened before
+    live_start and still held inside the live window is a live
+    position-day.
+    """
+    session_list = [str(s) for s in (sessions or [])]
+    queues = {}
+    intervals = []
+    for t in trades or []:
+        action = str(t.get('action') or '').lower()
+        ticker, trade_date = t.get('ticker'), t.get('date')
+        if not ticker or not trade_date:
+            continue
+        if action == 'buy':
+            queues.setdefault(ticker, []).append(trade_date)
+        elif action == 'sell':
+            queue = queues.get(ticker) or []
+            if queue:
+                intervals.append((ticker, queue.pop(0), trade_date))
+    last = session_list[-1] if session_list else None
+    for ticker, queue in queues.items():
+        for entry in queue:
+            intervals.append((ticker, entry, last))
+
+    total = missing = 0
+    live_total = live_missing = 0
+    live_positions = 0
+    examples = []
+    for ticker, entry, exit_date in intervals:
+        held_live = False
+        for d in session_list:
+            if d < entry:
+                continue
+            if d > exit_date:
+                break
+            total += 1
+            live = d >= LIVE_START
+            if live:
+                live_total += 1
+                held_live = True
+            if not closes.get((ticker, d)):
+                missing += 1
+                if live:
+                    live_missing += 1
+                if len(examples) < 5:
+                    examples.append({'ticker': ticker, 'date': d})
+        if held_live:
+            live_positions += 1
+    return {
+        'positions': len(intervals),
+        'position_days': total,
+        'without_close': missing,
+        'live_positions': live_positions,
+        'live_position_days': live_total,
+        'live_without_close': live_missing,
+        'examples': examples,
+    }
+
+
+def _valuation_row(sample: dict) -> str:
+    """Row 13, derived from the measurement - headline included."""
+    sample = sample or {}
+    account = sample.get('account') or {}
+    shadow = sample.get('shadow') or {}
+    if not account:
+        return '<strong>（本次建頁沒有量到估值後備的樣本。）</strong>'
+    total = account.get('position_days') or 0
+    positions = account.get('positions') or 0
+    missing = account.get('without_close') or 0
+    live_total = account.get('live_position_days') or 0
+    live_missing = account.get('live_without_close') or 0
+    s_total = shadow.get('position_days') or 0
+    s_positions = shadow.get('positions') or 0
+    s_missing = shadow.get('without_close') or 0
+    missing_all = missing + s_missing
+    if missing_all:
+        headline = f'<strong>價格後備只有一種，而且被用到 {missing_all} 次</strong>'
+        verdict = f'live 帳戶 {missing} 次、影子帳 {s_missing} 次'
+    else:
+        headline = '<strong>價格後備只有一種，而且從沒被用到</strong>'
+        verdict = '<strong>0 次觸發</strong>'
+    if live_total:
+        live_note = f'（live 窗的 {live_total} 個「部位×交易日」也是 {live_missing} 次）'
+    else:
+        live_note = '（live 窗還沒有部位，沒有可觸發的機會）'
+    if s_positions:
+        shadow_note = (f'影子帳 <strong>{s_total} 個「部位×交易日」'
+                       f'（{s_positions} 個部位）</strong>→ <strong>{s_missing} 次</strong>。')
+    else:
+        shadow_note = '影子帳沒有部位，沒有可觸發的機會。'
+    return (f'{headline}：'
+            '部位在某一天沒有收盤價時，帳本<strong>以成本價估值</strong>'
+            '（不是用顯示欄位、也不是用上一個有效收盤）。'
+            f'live 帳戶全樣本 <strong>{total} 個「部位×交易日」（{positions} 個部位）</strong>'
+            f'→ {verdict}{live_note}。'
+            f'{shadow_note}'
+            '<strong>樣本怎麼算的</strong>：一個部位一個區間'
+            '（買進→賣出；還沒賣出的算到樣本最後一天），'
+            '每一個持有日算一個「部位×交易日」。'
+            '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。')
+
+
 def _position_profile(equity: list) -> dict:
     """How many positions the account actually held, and how much sat in cash.
 
@@ -2438,6 +2566,13 @@ def check_page_numbers(payload: dict) -> list[str]:
         required[f'position_profile.{key}'] = profile.get(key)
     required['position_profile.by_count'] = profile.get('by_count')
     required['position_profile.idle_cash_by_count'] = profile.get('idle_cash_by_count')
+    # the valuation fallback (cost price): the page prints how many
+    # position-days the fallback had a chance at and how many it fired on
+    for track in ('account', 'shadow'):
+        vs = (payload.get('valuation_sample') or {}).get(track) or {}
+        for key in ('positions', 'position_days', 'without_close',
+                    'live_positions', 'live_position_days', 'live_without_close'):
+            required[f'valuation_sample.{track}.{key}'] = vs.get(key)
     # the shadow track's realised-P&L concentration: the page prints both numbers
     conc = (payload.get('shadow_track') or {}).get('concentration') or {}
     for key in ('trades', 'closed_trades', 'realised_total', 'top3', 'top3_share_pct'):
@@ -2569,6 +2704,38 @@ def check_page_numbers(payload: dict) -> list[str]:
     if _unevaluated_days(payload) > _sample_days(payload):
         raise RenderAssertionError(
             'more unevaluated trading days than trading days')
+    # the valuation fallback's sample: the counts are nested inside each
+    # other, so a broken one would print a sample that cannot exist
+    for track in ('account', 'shadow'):
+        vs = (payload.get('valuation_sample') or {}).get(track) or {}
+        positions = vs.get('positions')
+        days = vs.get('position_days')
+        missing = vs.get('without_close')
+        live_positions = vs.get('live_positions')
+        live_days = vs.get('live_position_days')
+        live_missing = vs.get('live_without_close')
+        if None in (positions, days, missing, live_positions, live_days, live_missing):
+            continue      # missing values are caught by the required list above
+        if days < positions:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: position_days({days}) is below '
+                f'positions({positions}) - a position is held for at least a day')
+        if missing > days:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: without_close({missing}) is above '
+                f'position_days({days})')
+        if live_days > days:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: live_position_days({live_days}) is '
+                f'above position_days({days})')
+        if live_missing > live_days:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: live_without_close({live_missing}) '
+                f'is above live_position_days({live_days})')
+        if live_positions > positions:
+            raise RenderAssertionError(
+                f'valuation_sample.{track}: live_positions({live_positions}) is '
+                f'above positions({positions})')
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -3120,12 +3287,9 @@ def render_html(payload: dict) -> str:
         + history_lines +
         '<br>這一頁與 <code>public/data/ai-ledger.json</code> 已經是修正後的數字，'
         '要看修正後的 live 權益請以這一頁為準。</td></tr>'
-        '<tr><th class="rowhead">13</th><td><strong>價格後備只有一種，而且從沒被用到</strong>：'
-        '部位在某一天沒有收盤價時，帳本<strong>以成本價估值</strong>'
-        '（不是用顯示欄位、也不是用上一個有效收盤）。'
-        '全樣本 <strong>3,220 個「部位×交易日」全部都有資料庫收盤價 → 0 次觸發</strong>'
-        '（live 窗也是 0）。'
-        '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。</td></tr>'
+        '<tr><th class="rowhead">13</th><td>'
+        + _valuation_row(payload.get('valuation_sample') or {})
+        + '</td></tr>'
         '<tr><th class="rowhead">14</th><td>'
         + _second_source_row(payload.get('second_source') or {})
         + '</td></tr>'
