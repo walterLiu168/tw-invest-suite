@@ -234,6 +234,41 @@ run(["git", "push", "origin", "HEAD:gh-pages"], root)
 
 **意義**：這三支是今晚在關鍵時刻唯一能救命的工具。它們現在都實測可用。
 
+### 6.1 補上的時序缺口：填寫器原本只抓一次線上頁面
+
+預先實測 `_fill_report_from_verify.py --dry-run` 的時候發現一個會造成**假失敗**的時序問題。
+
+填寫器在 23:53 執行，而發布排程 22:50 啟動、先等 nightly（~22:07）再等 company-refresh（23:25）與 sync-legacy（23:30），所以實際發布落在 **23:30～23:45** 之間。GitHub Pages 是**非同步部署**：`publish_ghpages.py:139` push 完 `:141-148` 才做 10 次 `remote_verify` 重試。但填寫器是**另一支獨立程式**，它自己只抓一次線上頁面（第 137 行）：
+
+```python
+live_bytes = fetch(LIVE_HTML, marker.get('nightly_id'))
+```
+
+如果 23:53 抓到的仍是上一版頁面，「線上頁面 bytes == 本機頁面 bytes」就會**誤判未通過**——而實際上線是成功的。
+
+**修正**（`_fill_report_from_verify.py`，workspace 腳本，不在 hashed 集合）：
+
+1. 先讀本機頁面位元組，再抓線上，比較才有對象；
+2. 新增 `fetch_live_until_match()`：位元組**完全相同**才算追平，最多抓 10 次、每次間隔 20 秒；
+3. 收據 `status != 'verified'` 時**跳過等待**（沒有東西可等，不必燒五分鐘）；
+4. 報告多一行誠實記錄：`線上部署等待：抓取 N 次；線上與本機位元組相同／不同`。
+
+**這不放寬判定** —— 比對仍是位元組完全相同，只是把時間競態拿掉。它修的是「誤標失敗」，不是「掩蓋失敗」。
+
+正向對照（`_test_live_wait.py`，5 項全過）：
+
+```
+1. module loads            : OK
+2. already match           : tries=1 matched=True calls=1 elapsed=0.0s
+3. catches up on try 3     : tries=3 matched=True calls=3 elapsed=2.0s
+4. never catches up        : tries=3 matched=False
+5. survives a fetch error  : tries=2 matched=True
+```
+
+第 2 項很重要：**已經相同時一次都不等**（不會白等 200 秒）。第 5 項確認網路錯誤不會中止迴圈。
+
+實測（nightly 前的現況）：`線上部署等待：抓取 1 次；線上與本機位元組相同` —— 沒有誤等待。
+
 ---
 
 ## 7. 誠實聲明：這份預檢不能保證什麼
@@ -280,6 +315,6 @@ run(["git", "push", "origin", "HEAD:gh-pages"], root)
 ## 10. 與既有文件的關係
 
 - doc 21：安全網缺口、週末路徑、發布時序、驗收盲點。
-- **doc 22（本文件）**：開跑前的環境預檢 —— 別人的未提交改動會不會影響今晚、發布的 git 邊界、工具鏈預先實測。
+- **doc 22（本文件）**：開跑前的環境預檢 —— 別人的未提交改動會不會影響今晚、發布的 git 邊界、工具鏈預先實測、填寫器的線上部署等待。
 
 兩份合起來才是「今晚為什麼可以相信會上線」的完整證據鏈。中間沒有被跳過的步驟，也沒有被省略的失敗。
