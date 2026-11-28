@@ -57,6 +57,16 @@ if not data_date or data_date != target or not is_session(target):
 | 昨晚 23:00 | 11-27（週五） | 11-26（週四） | **11-26** | 11-27 | **否** → 什麼都不做 |
 | 今晚 23:00 | 11-28（週六） | 11-27（週五） | **11-27** | 11-27 | **是** → 進入下一關 |
 
+**而且這是實測，不是推論。** `daily_certification_catchup.py --check-only` 現在（11-28 21:02）輸出的就是：
+
+```json
+{"target_date": "2026-11-27", "latest_data_date": "2026-11-27", "status": "ALREADY_CERTIFIED"}
+```
+
+`target_date` 已經是 **2026-11-27**（昨晚 23:00 的同一支指令輸出的是 `2026-11-26`）。第一道關今晚會通過，這一點已經由程式自己確認。
+
+（現在是 `ALREADY_CERTIFIED`，因為 marker 與 publication 都是昨晚那場，nightly_id 相同。22:58 nightly 認證完、publish 還沒發布時，這個判斷會翻成 `READY_FOR_CATCHUP`——因為 publication 仍帶著昨晚的 nightly_id。）
+
 通過第一道關之後還有兩道：
 
 **第二道：`certified_for(data_date)`**
