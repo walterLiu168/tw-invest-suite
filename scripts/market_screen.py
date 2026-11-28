@@ -202,12 +202,18 @@ def apply_endpoint_rule(returns: Dict[str, Dict[str, float]],
     `returns`   {ticker: {label: value}}  from db.long_term_returns_batch
     `endpoints` {label: {ticker: endpoint_date}} for the tickers that traded
                  inside the 30 sessions before that label's cutoff
+
+    Only the horizons present in `endpoints` are governed by the rule; any
+    other label the caller asked for keeps its value untouched.
     """
     out: Dict[str, Dict[str, float]] = {}
     for ticker, values in returns.items():
         kept: Dict[str, float] = {}
         for label, value in values.items():
-            if endpoints.get(label, {}).get(ticker):
+            if label not in endpoints:
+                kept[label] = value      # not governed by the rule
+                continue
+            if endpoints[label].get(ticker):
                 kept[label] = value
         out[ticker] = kept
     return out
