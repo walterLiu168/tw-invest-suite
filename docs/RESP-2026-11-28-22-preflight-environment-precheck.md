@@ -384,7 +384,7 @@ live_bytes = fetch(LIVE_HTML, marker.get('nightly_id'))
 
 ### 6.2 驗收腳本本身：零寫入、5.1 秒、但依賴網路
 
-`_verify_night.py`（205 項）是今晚最後一關。在信任它給出最終判決之前，有三件事必須成立，全部實測過：
+`_verify_night.py`（項數由腳本自己印出，今晚以 nightly 預期狀態實測 **318 項**）是今晚最後一關。在信任它給出最終判決之前，有三件事必須成立，全部實測過：
 
 **（一）它不會寫任何東西。** 特別是它不能碰 `public/`——那是認證過的產物樹，publisher 會逐一雜湊。跑一次並前後快照：
 
@@ -417,7 +417,7 @@ run_acceptance():
 
 `wait_for_publish()` 的規則與 §6.1 相同：位元組**完全相同**才算追平，最多 10 次、每次 20 秒；收據非 `verified` 就跳過等待（沒有東西可等，不必燒五分鐘）。
 
-**分工說明**：等待放在**填寫器**裡，`_verify_night.py` 本身**不改**。理由是它今晚的信任根——205 項斷言的行為已經驗證過，改它要重驗；而 runbook 指定的 23:53 動作本來就是跑填寫器，等待因此一定會擋在驗收前面。`_verify_night.py` 若被單獨執行，仍保有它原本的 cache-buster 保護。
+**分工說明**：等待放在**填寫器**裡，`_verify_night.py` 本身**不改**。理由是它今晚的信任根——全部斷言的行為已經驗證過，改它要重驗；而 runbook 指定的 23:53 動作本來就是跑填寫器，等待因此一定會擋在驗收前面。`_verify_night.py` 若被單獨執行，仍保有它原本的 cache-buster 保護。
 
 5 項正向對照（`_test_wait_before_acceptance.py`）：
 
@@ -492,7 +492,7 @@ top3_share_pct 336.7
        先等 nightly 結束 → 再等 company-refresh(23:25) → sync-legacy(23:30)
 ~23:30 publish → push gh-pages → postflight --after-publish → build_dashboard
 00:05  postflight 排程 → 決定收據 status=verified / failed
-23:53  _fill_report_from_verify.py（205 項驗收 + 機械填報告）
+23:53  _fill_report_from_verify.py（318 項驗收 + 機械填報告）
 ```
 
 每一關的判定標準都寫在 `TONIGHT_RUNBOOK.md` 的決策樹裡，而那棵樹已經被 `_check_runbook_integrity.py` 實際執行過一遍。

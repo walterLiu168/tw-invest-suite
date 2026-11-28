@@ -164,7 +164,7 @@ dashboard 的 rc=2 就是 CRITICAL → postflight 的 `overall_pass=False` → e
 
 ## 5. 驗收腳本原本的五個盲點
 
-`_verify_night.py` 原本有 205 項檢查，其中五處會**假綠**：
+`_verify_night.py` 原本有五處會**假綠**：
 
 | # | 盲點 | 為什麼會假綠 | 補的檢查 |
 | --- | --- | --- | --- |
@@ -218,7 +218,7 @@ workspace 裡 349 支腳本全掃過：1 支是 UTF-16 快照（`src/market_scre
 | `_positive_control_new_checks.py` | 新驗收檢查的正向對照 | PASS |
 | `_tonight_retry.py --check` | marker／publication／owner／catchup 判讀的唯讀診斷 | — |
 | `_tonight_retry.py --run` | 繞過 `certified_for` 誤判的手動復原（認證成功才發布） | 待命 |
-| `_verify_night.py` | 205 項驗收 | 已強化＋雙向測試 |
+| `_verify_night.py` | 驗收（項數由腳本自己印出） | 已強化＋雙向測試 |
 | `_fill_report_from_verify.py` | 從證據檔案機械填寫回報（不給手抄的機會） | dry-run 與寫入路徑都測過 |
 
 **漂移腳本本身也踩過同一個坑**：原本把 `source_hashes()` 的鍵（相對 runtime scripts 目錄）當成相對 repo root 解析 → 每對都「只有一邊存在」→ 印出的「無 mismatch」其實是「沒有任何一對可比對」。修版後改讀基線裡存好的絕對路徑，才變成 47 對真可比對、0 mismatch。
@@ -254,3 +254,25 @@ workspace 裡 349 支腳本全掃過：1 支是 UTF-16 快照（`src/market_scre
 | 3 | **live 歷史檔（11-25／26／27）要不要重寫** | 現況是不重寫、頁面揭露 |
 | 4 | **`daily_chain_audit` 是否排除 `watchlist.html`** | 待選 |
 | 5 | **push D046～D079**（44 commits ahead） | push main 是來源對話的職責 |
+
+---
+
+## 更正（2026-11-28 21:05）：「205 項」是數錯的
+
+本文原本寫「`_verify_night.py` 有 205 項檢查」。**那個數字是數錯的**，而且是我自己數錯的。
+
+- 205 的來源：19:46 那次**發布前**乾跑的輸出裡，**訊息欄為空**的印出行數（65 OK ＋ 140 FAIL ＝ 205）。那一列剛好也是檢查的印出格式，所以被當成了「檢查總數」。
+- 事實：同一次乾跑印出 **283 個檢查行**（283 ≠ 205）。205 是其中訊息為空的那部分，兩者母體不同、定義不同。
+- 為什麼會錯：`check()` 的印出格式是 `名稱 / 結果 / 訊息`，訊息非空時行尾是訊息、不是結果。所以「行尾是 OK 或 FAIL」不等於「一行就是一個檢查」。
+
+**修法不是再數一次，是讓腳本自己報數。** `_verify_night.py` 現在在結尾印出：
+
+```
+checks            : 317 hard, 1 soft, 318 total
+```
+
+報告與 runbook 引用的是**從腳本輸出讀回來的**這個數字，不再是任何人手打的數字。
+
+今晚（2026-11-28）的項數是**實測**出來的：`_count_and_control.py` 把 marker、發布收據、postflight 收據、線上頁面、線上 JSON 全部換成「今晚預期狀態」（線上頁面與線上 JSON 都用 preflight 產物），跑完整條驗收 → **317 硬性 ＋ 1 軟性 ＝ 318 項，硬性失敗 0 項，ACCEPTANCE OK**。
+
+這件事本身就是今晚這條命題的縮影：**「看起來對的數字」不等於「對的數字」，而能被機械重算的數字才可信。**
