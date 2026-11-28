@@ -322,3 +322,87 @@ doc 21 說的是：catchup 不會救「nightly 在改寫 `public/` 之前就失�
 - 影子帳口徑 B、凍結價格修復、live 歷史檔重寫、`daily_chain_audit` 排除 `watchlist.html`：全部維持原狀，等明確授權。
 - `certified_for()` 的「過寬／過窄」問題：**只記錄，不改**。它在 `daily_certification_catchup.py` 裡，是 hashed 檔案，21:30 之後不得動；而且今晚 21:30 前改它會直接影響今晚的 source hash 閘門。**這是明天的工作。**
 - D046～doc 23 未 push；push main 是來源對話的職責。
+
+---
+
+## 8. 今晚實測（22:46）：第二場是 22:30 啟動的，而且今晚有**兩個發布者**
+
+> 這是今晚第 7 次推翻自己的時間軸模型。前 6 次記在 §3 與 §6 裡；這一次的原因是**我漏列了一個排程**。
+
+### 8.1 啟動者不是每小時的 catchup 排程
+
+我先前算的是「23:00 的每小時 catchup 會重跑」。實測：**22:30 就重跑了**。
+
+| 發現 | 證據 |
+| --- | --- |
+| `tw-invest-suite-nightly-health` 排程在 **22:30:30** 觸發（trigger：每天 02:30／04:00／06:00／22:30） | `Get-ScheduledTaskInfo` → LastRunTime 22:30:30、rc=267014（執行中） |
+| 那支排程的腳本在 **hour ≥ 6** 時會**直接呼叫** `daily_certification_catchup.py` | `nightly_health_daily.ps1:35-46` |
+| 22:30 的 catchup 看到「marker 已是今晚的、publication 還是昨晚的」→ `certified_for` False → 執行 `run_daily.ps1 -Force` | `nightly_health_20261128_223001.log` → `[catchup] checking for an uncertified landed trading session` |
+| 第二場真的起來了 | stage log 出現第二個 nightly_id `0c5e416852c642a2abb99f5e5a78a4a7`：22:30:04 啟動、22:31:00 stage1 exit=0 |
+
+**為什麼我先前沒看到它**：我只列了六個排程（certification-catchup／daily-report／market-screen／postflight／publish／sync-legacy），**漏了 `nightly-health`**。而 `nightly-health` 正是「上游晚到時自動重跑 certified nightly，成功後才 publish」那一支——**它是今晚第三個發布相關的排程**，也是唯一一個會在**別的排程窗口裡**啟動 nightly 的排程。
+
+**同一個 catchup 程式有兩個入口**：每小時的排程（23:00）與 nightly-health 排程內的直接呼叫（22:30／02:30／04:00／06:00）。22:30 那次先跑，所以 23:00 的每小時 catchup 只會看到 `NIGHTLY_ALREADY_RUNNING` 而讓路（22:46 實測：`{"status": "NIGHTLY_ALREADY_RUNNING"}`）→ **今晚不會有第三場**。
+
+### 8.2 修正後的時間軸
+
+| 時點 | 事件 | 結果 |
+| --- | --- | --- |
+| 22:09:55 | 第一場（nightly A `f9c831ba…`）認證完成 | marker A 寫入 |
+| **22:30:04** | **第二場（nightly B `0c5e4168…`）由 nightly-health→catchup 啟動**（週六快路徑） | ~22:31 起改寫 `public/` |
+| 22:50:50 | publish 排程啟動 → 等 company-refresh 23:25／sync-legacy 23:30 | 等著（**它不等第二場**） |
+| ~23:10 | 第二場認證完成 | marker B 寫入 |
+| ~23:10 | catchup 自己的發布啟動 → 同樣等 23:25／23:30 | 等著 |
+| 23:00 | 每小時的 catchup 排程 → `owner_running()` True → 讓路 | 不會有第三場 |
+| **~23:31** | **兩個發布者同時推 marker B** | 一個成功、一個被 git 拒 |
+| 23:55～00:05 | 驗收 | |
+
+### 8.3 「排程發布預期會失敗（SHA 不符）」這個預期也要改
+
+我先前假定排程那一場會拿到 marker A、然後因為第二場改寫了 `public/` 而 SHA 不符。**錯在時序**：marker 是在**等待之後**才讀的（`publish_ghpages_daily.ps1:45` → `publish_ghpages.py:121` `verify_marker()`）。23:31 它讀到的是 **marker B**，而 `public/` 也是第二場寫的 → **SHA 對得上 → 排程那一場會成功**。
+
+### 8.4 兩個發布者同時推，會不會壞掉？
+
+不會。四個理由（都讀過程式碼，不是推論）：
+
+1. **內容相同**：兩邊推的都是 marker B 的 artifacts，不存在「A 推舊的、B 推新的」。
+2. **互相隔離**：兩個 `prepare_site` 各自在 `mkdtemp` 出來的暫存目錄（`publish_ghpages.py:122`）。
+3. **輸的推不上去**：git 拒絕 non-fast-forward → 遠端內容不受影響；它寫的收據是 `status=failed`（`publish_ghpages.py:179` 的 except 路徑）。
+4. **最後寫收據的是勝者**：勝者 push 之後還要跑 remote_verify（最多 10×30 秒，`publish_ghpages.py:141-148`）→ postflight（`:152`）→ dashboard（`:154`）→ 第二次 push（`:163`）→ **最後才寫 `status=verified`**（`:176`）。輸者在 push 被拒的那一刻就寫了 failed，早於勝者 → 收據最後是 verified。
+
+**殘餘風險**：若輸的那個 push 發生得比勝者最後一次寫收據還晚，收據會停在 failed。修法是 `_tonight_retry.py --run`（已認證但未發布 → **只發布、不重跑 nightly**）。
+
+### 8.5 新的頭號風險：23:00 的 canonical 刷新會重寫最近 30 個交易日
+
+`tw-invest-suite-finmind-download`（AI-Telegram 專案）在 23:00 會切到 **canonical** 模式：
+`run_finmind_daily.py:124` → `_select_phases("auto")` 在 22:00 之後回 `["canonical"]` → `_fetch_today.py --phase canonical --refresh-existing --refresh-lookback-sessions 30`。
+
+而帳本讀的就是那批資料：
+
+| 表 | 帳本怎麼用 | 位置 |
+| --- | --- | --- |
+| `daily_data2_full` | 成交價（Open／Close）、流通股本 | `ai_ledger.py:441-449`、`:1419-1423` |
+| `finmind_taiwan_margin_maintenance` | 130% 硬規則的危險名單 | `ai_ledger.py:420-421` |
+
+**為什麼這會影響驗收**：`_verify_night.py` 第 10 節會**從資料庫獨立重算**（`_ledger_recompute.py`），價格容差 1e-6、淨報酬容差 1e-9。第二場在 **22:31～22:58** 讀完價格，驗收在 **23:55** 重算——中間 23:00 的刷新若改到任何一格價格或維持率，`local fills are database prices`／`equity curve replays`／`net return replays` 三條就會**硬性失敗**，而那個失敗跟發布本身無關。
+
+**證據**：19:00 那輪（phase=price）對 11-27 的輸出是 `downloaded_tickers=0 affected_rows=0`——寫入器在資料已完整時是冪等的。所以「值不變」是合理預期，**但必須量，不能信**。
+
+量測工具：`_snapshot_ledger_inputs.py`（對五張表取**值欄位**雜湊；`finmind_taiwan_margin_maintenance` 排除 `id`／`fetched_at`，因為刷新必然會動它但值可能沒動）。基準（22:37／22:52／22:55 三次全同）：
+
+| 表 | 值欄位 sha256 |
+| --- | --- |
+| `daily_data2_full`（Date ≥ 11-25，5,889 列／35 欄） | `300e2179b969…` |
+| `finmind_taiwan_margin_maintenance`（6,181 列／8 欄） | `19ab96a97fc9…` |
+| `market_screen_picks`（1,416 列） | `b0973ed704a8…` |
+| `market_screen_runs`（59 列） | `4fcb0be39ec8…` |
+| `daily_data`（2026-10-01 起的群組計數） | `cfc3f82f6ae5…` |
+
+23:30 刷新結束後重拍比對：**值沒動** → 驗收一定對得上；**值動了** → 驗收會如實報未通過（不是假紅），屆時的選項是「照實報」或「重跑一場 nightly 讓產物與新 DB 一致（需授權）」。
+
+### 8.6 這一節帶出的明天工作項
+
+1. **`certified_for()` 的過寬要修成「看執行日與發布狀態」**：它讓 22:30 的 catchup 在「已認證、未發布」時**重跑了整條 nightly**（40 分鐘），而真正缺的只是「推上去」那一步。今晚這是冗餘但無害（兩場產物一致），但它浪費 40 分鐘並製造雙發布者。
+2. **`nightly-health` 排程要進「發布相關排程」清單**：任何只列部分排程的檢查都會漏掉它——今晚我就漏了。
+3. **發布要有互斥**：兩個發布者同時推同一份內容，靠的是「輸的會被 git 拒、而勝者最後寫收據」這個巧合，而不是設計。應該有 lock。
+4. **認證與驗收之間的上游寫入要納入**：帳本的輸入表（`daily_data2_full`／`finmind_taiwan_margin_maintenance`）在 23:00 會被另一個專案改寫，這個跨專案耦合目前沒有任何一道閘門看得到。
