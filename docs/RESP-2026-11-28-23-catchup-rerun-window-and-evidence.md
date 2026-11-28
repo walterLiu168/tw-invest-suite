@@ -104,6 +104,15 @@ result["publish_exit"] = run_powershell(PUBLISH)
 
 **所以今晚 23:00 的 catchup 會重跑一整條 nightly，這是確定的，不是假設。**
 
+> ⚠️ **更正（2026-11-28 21:5x 實測）**：本文第 3 節說「下載階段佔約 2 小時、01:00 才會改寫 `public/`、所以不干擾今晚的交付」——**那段對 11-26 的先例成立（週四），對今晚（週六）不成立**。
+> `run_daily.ps1:333,336` 的下載階段要求 `$run.trading_session` 為真，而 `pipeline_state.py:263` 的
+> `trading_session = is_session(execution_day)`；23:00 的重跑 execution_day = 2026-11-28（週六）→ **False**。
+> 所以第二場走的是**和排程同一條快路徑**（`bind_inputs` → render → … → all_reports），**約 40 分鐘**，
+> **23:05 就會開始改寫 `public/`**，約 23:40 認證完成。
+> **後果**：23:31 的排程發布（marker A）會因為 `verify_staged()` 的 SHA 不符而**失敗**；
+> 然後由 catchup 在 ~23:42～23:50 發布 **marker B**（完整鏈：gh-pages → Groove-Lab → Telegram）——**今晚的交付仍然成立，只是晚約 10 分鐘，而且是由安全網送出而不是排程送出**。
+> 詳見 `workspace/TONIGHT_RUNBOOK.md` 的 22:58 節。
+
 ---
 
 ## 3. 先例：這種重跑發生過，而且成功了
