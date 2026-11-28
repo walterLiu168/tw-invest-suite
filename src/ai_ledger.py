@@ -1504,6 +1504,11 @@ def build(date: str) -> dict:
         second_source = _second_source_state(cur, [p['date'] for p in live])
     second_source['measured_at'] = date
 
+    # how many positions the account actually held, and how much sat in cash:
+    # measured from the equity curve, because the prose version drifted with
+    # the sample and with every price correction (see _position_profile)
+    position_profile = _position_profile(equity)
+
     # ---- the old rule calendar (exits evaluated only on published days)
     old_result = simulate(sessions, runs_by_date, flags, closes,
                           published_days_only=True, benchmark=benchmark)
@@ -1707,6 +1712,9 @@ def build(date: str) -> dict:
         # the page prints the measurement, because a named date goes stale
         # within hours of the publication
         'second_source': second_source,
+        # the positions the account actually held and the idle cash: measured
+        # from the equity curve, so the page cannot quote a stale count
+        'position_profile': position_profile,
         'verdict': kind,
         'verdict_note': note,
         'live_verdict': live_kind,
@@ -1911,7 +1919,8 @@ def build(date: str) -> dict:
                 '「打亂順序」會重現規則自己——必須用「每天挑同樣數量的隨機檔」當對照組。',
                 f'零股解除了「買不起」的限制（同一條規則在「只能整股」的 300 萬口徑下平均曝險只有 '
                 f'{shadow_whole["avg_exposure"]*100:.1f}%），所以「H3 與執行約束互斥」這條結論已經不成立。',
-                '但樣本只有 2026-08～11 一段 70 個交易日（其中 8、9 月其實是上漲的），跨 regime 未驗證；'
+                f'但樣本只有 2026-08～11 一段 {len(shadow_equity)} 個交易日'
+                '（其中 8、9 月其實是上漲的），跨 regime 未驗證；'
                 '而且成交假設會左右正負號（FILL-CLOSE 與 FILL-NEXT-OPEN 的結果不同）——'
                 '21 筆已平倉交易、前 3 筆貢獻 293% 的實現損益，這是噪音不是 edge。',
                 '**這個影子帳的進場池有一段建在壞掉的特徵值上**：'
@@ -2110,6 +2119,110 @@ def _check_second_source(ss: dict, build_date) -> None:
             f'date({build_date})')
 
 
+def _position_profile(equity: list) -> dict:
+    """How many positions the account actually held, and how much sat in cash.
+
+    The ledger says "at most 6, equal weight"; the page has to say what
+    actually happened instead.  Both numbers used to be written in prose, so
+    they drifted: the sample grows with every published session (the old text
+    said 70 trading days when the sample was 72), and the account's fills and
+    equity change whenever a price is corrected.  Both are measured here,
+    from the equity curve the build already has.
+    """
+    by_count = {}
+    cash_by_count = {}
+    for point in equity or []:
+        count = point.get('positions')
+        if not isinstance(count, int):
+            continue
+        by_count[count] = by_count.get(count, 0) + 1
+        eq, cash = point.get('equity'), point.get('cash')
+        if eq and cash is not None and float(eq) > 0:
+            pct = 100.0 * float(cash) / float(eq)
+            cash_by_count.setdefault(count, []).append(pct)
+    if not by_count:
+        return {}
+    # ties go to the smaller count: the days that hold fewer positions are the
+    # days the idle cash shows up on, and that is what this disclosure is about
+    common = max(sorted(by_count.items()), key=lambda kv: kv[1])
+
+    def band(count):
+        values = sorted(cash_by_count.get(count) or [])
+        if not values:
+            return None
+        return {'min': round(values[0], 2),
+                'median': round(values[len(values) // 2], 2),
+                'max': round(values[-1], 2)}
+
+    return {
+        'days': sum(by_count.values()),
+        'by_count': {str(k): v for k, v in sorted(by_count.items())},
+        'most_common_count': common[0],
+        'most_common_days': common[1],
+        'idle_cash_by_count': {str(k): band(k) for k in sorted(cash_by_count)},
+    }
+
+
+def _position_row(profile: dict) -> str:
+    """Row 1, derived from the measurement."""
+    if not profile:
+        return '<strong>（本次建頁沒有量到部位分布。）</strong>'
+    total = profile.get('days') or 0
+    common = profile.get('most_common_count')
+    days = profile.get('most_common_days') or 0
+    band = (profile.get('idle_cash_by_count') or {}).get(str(common)) or {}
+    dist = '、'.join('%s 檔 %s 天' % (count, n)
+                     for count, n in (profile.get('by_count') or {}).items())
+    if band:
+        cash = (f'，<strong>那 {days} 天的閒置現金 {band.get("min")}%～{band.get("max")}%'
+                f'（中位 {band.get("median")}%）</strong>')
+    else:
+        cash = ''
+    return ('帳本寫「同時最多 6 檔、等權」，但實務上'
+            f'<strong>{total} 個交易日的部位分布是 {dist}</strong>'
+            f'（最多的 {common} 檔佔 {days} 天）'
+            f'{cash}——買不起下一檔或被規則擋住。')
+
+
+def _sample_days(payload: dict) -> int:
+    """The trading days in the sample (the equity curve's points)."""
+    return len(payload.get('equity') or [])
+
+
+def _unevaluated_days(payload: dict) -> int:
+    """The trading days with no published picks: no exits were evaluated."""
+    published = payload.get('sessions_available') or 0
+    return max(_sample_days(payload) - published, 0)
+
+
+def _check_position_profile(profile: dict) -> None:
+    """The position profile has to agree with the equity curve it came from."""
+    if not profile:
+        raise RenderAssertionError('position_profile is empty - the page prints it')
+    by_count = profile.get('by_count') or {}
+    if not by_count:
+        raise RenderAssertionError('position_profile.by_count is empty')
+    total = sum(int(v) for v in by_count.values())
+    if profile.get('days') != total:
+        raise RenderAssertionError(
+            f'position_profile.days({profile.get("days")}) is not the sum of '
+            f'by_count({total})')
+    common = str(profile.get('most_common_count'))
+    if profile.get('most_common_days') != int(by_count.get(common) or 0):
+        raise RenderAssertionError(
+            'position_profile.most_common_days does not match by_count')
+    if int(by_count.get(common) or 0) != max(int(v) for v in by_count.values()):
+        raise RenderAssertionError(
+            'position_profile.most_common_count is not the most common one')
+    for count, band in (profile.get('idle_cash_by_count') or {}).items():
+        if not band:
+            raise RenderAssertionError(
+                f'position_profile.idle_cash_by_count.{count} is empty')
+        if not (band.get('min') <= band.get('median') <= band.get('max')):
+            raise RenderAssertionError(
+                f'position_profile.idle_cash_by_count.{count} is not ordered')
+
+
 def write(date: str, public: Path) -> dict:
     payload = build(date)
     data_dir = public / 'data'
@@ -2289,6 +2402,16 @@ def check_page_numbers(payload: dict) -> list[str]:
     for row in ss.get('window') or []:
         for key in ('rows', 'priced', 'unpriced'):
             required[f'second_source.window.{row.get("date")}.{key}'] = row.get(key)
+    # the position profile: the page prints the distribution and the idle cash
+    profile = payload.get('position_profile') or {}
+    for key in ('days', 'most_common_count', 'most_common_days'):
+        required[f'position_profile.{key}'] = profile.get(key)
+    required['position_profile.by_count'] = profile.get('by_count')
+    required['position_profile.idle_cash_by_count'] = profile.get('idle_cash_by_count')
+    # the rule-calendar sample: the page prints how many trading days the
+    # sample has and how many of them had no published picks
+    required['sample_days'] = _sample_days(payload)
+    required['unevaluated_days'] = _unevaluated_days(payload)
     for account, rows in (('live_account', (payload.get('kill_switch') or {}).get('live_account')),
                           ('shadow_account', (payload.get('kill_switch') or {}).get('shadow_account'))):
         for row in rows or []:
@@ -2390,6 +2513,11 @@ def check_page_numbers(payload: dict) -> list[str]:
     # has to agree with the days it summarises - otherwise the page would
     # print a day it never measured
     _check_second_source(payload.get('second_source') or {}, payload.get('date'))
+    # the position profile has to agree with the equity curve it came from
+    _check_position_profile(payload.get('position_profile') or {})
+    if _unevaluated_days(payload) > _sample_days(payload):
+        raise RenderAssertionError(
+            'more unevaluated trading days than trading days')
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -2788,13 +2916,16 @@ def render_html(payload: dict) -> str:
     disclosures = (
         '<section><h2>必須知道的事（揭露，不是辯護）</h2>'
         '<table><tbody>'
-        '<tr><th class="rowhead">1</th><td>帳本寫「同時最多 6 檔、等權」，但實務上大部分交易日只有 5 檔，'
-        '而且 10–16% 的資金是常駐現金（買不起下一檔或被規則擋住）。</td></tr>'
+        '<tr><th class="rowhead">1</th><td>'
+        + _position_row(payload.get('position_profile') or {})
+        + '</td></tr>'
         '<tr><th class="rowhead">2</th><td>進場順序＝已發佈清單的「代號升序」，不是依分數、'
         'e240 或 e60 排序 → 選股依據其實是代號順序。</td></tr>'
         '<tr><th class="rowhead">3</th><td><strong>規則日曆已修正</strong>：過去的引擎只在「有發佈精選」的日子'
-        '評估出場規則，樣本裡 70 個交易日有 13 天完全沒評估（停損不會觸發、部位不重估、'
-        '回撤曲線少 13 個點）。修正後的數字與舊口徑在上表並列，舊口徑不可再引用。</td></tr>'
+        f'評估出場規則，樣本裡 <strong>{_sample_days(payload)} 個交易日有 '
+        f'{_unevaluated_days(payload)} 天完全沒評估</strong>（停損不會觸發、部位不重估、'
+        f'回撤曲線少 {_unevaluated_days(payload)} 個點）。'
+        '修正後的數字與舊口徑在上表並列，舊口徑不可再引用。</td></tr>'
         '<tr><th class="rowhead">4</th><td><strong>零股有限制</strong>：零股 1～999 股、盤中 9:00–13:30、'
         '限價 ROD、僅電子單、不得融資融券與借券賣出、'
         '<strong>零股成交價不作為開盤／收盤價</strong> → 「收盤決策、收盤成交」在零股下做不到，'
