@@ -852,7 +852,16 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
                 continue
             if entry_filter is not None and not entry_filter(pick):
                 continue
-            price = pick['close'] or closes.get((ticker, date))
+            # D069: the fill price is the market's close on the session date.
+            # The published close_at_pick is a snapshot column, and three
+            # published sessions carry a snapshot that was not aligned to
+            # their own date (2026-09-01 and 2026-09-02 carry 2026-09-04's
+            # closes).  Filling at the published snapshot made one fill - 2308
+            # on 2026-09-01 - execute at 1825.0 instead of the 1865.0 close
+            # the market actually had that day, which flattered the account.
+            # The database is the price source here; the published column is
+            # for display and audit.
+            price = closes.get((ticker, date)) or pick['close']
             if not price:
                 continue
             if next_open:
@@ -1614,12 +1623,19 @@ def build(date: str) -> dict:
                         'buys': s['buys'],
                     })
     live_cells = [r for r in grid_rows if r['pool'].startswith('live')]
+    h3_cells = [r for r in grid_rows if r['pool'].startswith('H3')]
+    h3_pos = sum(1 for r in h3_cells if r['net'] > 0)
     grid_note = (
         f'同一段母體（{len(sessions)} 個交易日）、同一個基準（BENCH-v2）、同一個 300 萬口徑、'
         f'kill switch 關閉。live 進場規則的 {len(live_cells)} 格裡，'
         f'沒有一格的淨報酬是正的（最好的一格是 '
         f'{max(r["net"] for r in live_cells)*100:+.2f}%）；'
-        f'有正訊號的格子全部在 H3 影子帳，而 H3 不會下單。')
+        f'有正訊號的格子全部在 H3 影子帳（{len(h3_cells)} 格裡有 {h3_pos} 格為正），而 H3 不會下單。'
+        f'H3 那一組格子有一部分建在壞掉的特徵值上（2026-08-31、09-01、09-02 三場）：'
+        f'2026-11-28 的獨立量測把那三場的特徵值換成重算值之後，'
+        f'正訊號的格子由 {h3_pos} 格變 8 格、最好的一格由 '
+        f'{max(r["net"] for r in h3_cells)*100:+.2f}% 變 +7.49%——'
+        f'而影子帳自己預設口徑的那一格是負的（見影子帳的揭露）。')
 
     return {
         'date': date,
@@ -1850,16 +1866,28 @@ def build(date: str) -> dict:
                 '但樣本只有 2026-08～11 一段 70 個交易日（其中 8、9 月其實是上漲的），跨 regime 未驗證；'
                 '而且成交假設會左右正負號（FILL-CLOSE 與 FILL-NEXT-OPEN 的結果不同）——'
                 '21 筆已平倉交易、前 3 筆貢獻 293% 的實現損益，這是噪音不是 edge。',
-                '**這個影子帳的進場池有一段建在壞掉的特徵值上**：2026-08-31 那一場發佈的 12 個長線精選，'
-                '其 e240 欄位是 0.000000（那一版沒有計算），2026-09-01 與 09-02 的 e240 又與前一場完全相同'
-                '（未對齊日期的快照被沿用）。2026-11-28 的獨立量測（窗口固定在 2026-08-12～2026-11-27）：'
+                '**這個影子帳的進場池有一段建在壞掉的特徵值上**：'
+                '2026-08-31 那一場發佈的 24 檔精選，整欄都是佔位值'
+                '（e60 與 e240 全部 0.000000、market_cap 是 0、score 恆為 99.0000）；'
+                '2026-09-01 與 09-02 兩場帶的則是 <strong>2026-09-04 那一場的價格與特徵值</strong>'
+                '（逐檔比對：24 檔中 23 檔的 close_at_pick 等於資料庫 09-04 的收盤價，'
+                '所以兩場的 e240 逐位相同）。'
+                '2026-11-28 的獨立量測（窗口固定在 2026-08-12～2026-11-27）：'
                 '把早期場次的特徵值換成今天的定義（日曆日 240／60 日、端點價格取獨立血緣的真實收盤）重算，'
-                '影子帳淨報酬是 **−4.66%**（<strong>同一個窗口</strong>未重算前是 +0.93%，差 **−5.59pp**）、'
-                '相對存款是 **−5.14pp**（同一個窗口未重算前 +0.45pp）——'
+                '影子帳淨報酬是 **−4.34%**（<strong>同一個窗口、同一個成交價口徑</strong>未重算前是 −0.92%，'
+                '差 **−3.42pp**）、相對存款是 **−4.82pp**（同一個窗口未重算前 −1.40pp）——'
                 '**兩者的判定都是「沒有 edge」，所以結論不變，但這個數字本身站不住**。'
-                '這是獨立量測、不是每次建頁重算，而且還沒定案：'
-                'D042 決定的端點規則（截止日前 30 個交易日內的最近收盤，否則視為缺值）'
-                '改完之後必須重算並逐筆歸因。',
+                '（第一次量測是在成交價口徑修正之前做的，那組數字是 −4.66%／差 −5.59pp／對存款 −5.14pp；'
+                '成交價口徑修正後重測才得到上面這一組——兩個口徑的結論相同：影子帳沒有 edge。）'
+                '2026-11-28 的第二次獨立量測（不同方法：用今天的 DB 價格序列重算那三場的特徵值）'
+                '<strong>逐位重現同一組數字</strong>，而且補上兩個當時還沒有的答案：'
+                '（1）D042 的端點規則（截止日前 30 個交易日內的最近收盤，否則視為缺值）'
+                '已在 2026-11-28 實作，而它對已發布的 <strong>1,416 個精選特徵值一個都沒有影響</strong>'
+                '（0 個被轉成缺值）→ <strong>這個漂移與 D042 無關，完全來自那三場的壞欄位</strong>；'
+                '（2）只把那三場換成重算值、其他一切不動重跑，'
+                '<strong>live 帳戶的 105 筆交易、所有指標與判定結果逐項相同</strong>'
+                '（live 進場池不看 e60／e240）→ <strong>這條缺陷不影響 Walter 帳戶的數字，只影響影子帳這條研究軌</strong>。'
+                '修正方式（帳本用自己的價格序列重算特徵值、或用今天的 DB 重寫那三場的已發布列）尚未執行，等規則決定。',
             ],
         },
         'equity': equity,
@@ -2568,6 +2596,31 @@ def render_html(payload: dict) -> str:
         '<strong>所以這條缺陷停在「特徵值」層，沒有進到「選股結果」層</strong>。'
         '但它仍然待修（真值在 <code>daily_data</code>，授權後以兩個獨立來源離線重寫），'
         '而且一旦上游規則對 240 日報酬更敏感，這個結論就必須重算。</td></tr>'
+        '<tr><th class="rowhead">12</th><td><strong>live 帳戶曾經有一筆成交的價格來自錯位的那一天'
+        '（2026-11-28 已修）</strong>：'
+        '2026-09-01 與 2026-09-02 兩場已發布精選帶的是 <strong>2026-09-04 那一場的價格與特徵值</strong>'
+        '（逐檔比對：24 檔中 23 檔的 <code>close_at_pick</code> 等於資料庫 09-04 的收盤價；'
+        '兩場的 e240 逐位相同）；2026-08-31 那一場則整欄是佔位值'
+        '（e60／e240 全 0.000000、market_cap 是 0、score 恆為 99.0000）。'
+        '本帳原本用「已發布精選的 <code>close_at_pick</code>」當成交價，'
+        '所以 <strong>2026-09-01 買進 2308 那一筆成交在 1825.0，而當天真實收盤是 1865.0</strong>'
+        '（低 2.14%，等於用還沒發生過的價格成交）。'
+        '<strong>2026-11-28 起改成用資料庫當天的收盤價成交</strong>'
+        '（同一個引擎、同一個 300 萬口徑、同一個基準、同一套出場規則）：'
+        '105 筆交易變 <strong>97 筆</strong>、'
+        '最後權益 824,400 → <strong>767,269</strong>（−57,132 元）、'
+        '淨報酬 −17.56% → <strong>−23.27%</strong>、'
+        '對基準超額 −1.79pp → <strong>−7.51pp</strong>、'
+        '最大回撤 −33.89% → <strong>−36.23%</strong>。'
+        '<strong>方向是對帳戶不利的</strong>——先前發布的數字比較好看，'
+        '那不是策略變好，是那一筆的價格錯了。'
+        '這一筆同時量到<strong>這條帳的路徑很脆</strong>：'
+        '一個 2.14% 的成交價差就讓交易筆數差 8 筆、最後權益差 6.9%。'
+        '<strong>錯位的是已發布的精選列，不是價格</strong>：'
+        '資料庫 2026-09-01 那一列本身是乾淨的（1,930 檔中只有 106 檔的 09-01 收盤價與 09-04 相同，'
+        '那是價格沒動的巧合）。'
+        '<strong>這一頁的數字已經是修正後的版本</strong>（帳本每晚重算）；'
+        '2026-11-27 那一次發布的版本含著那一筆錯位成交。</td></tr>'
         '</tbody></table></section>')
 
     live_block = ''
