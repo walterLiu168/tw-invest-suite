@@ -360,6 +360,54 @@ live_bytes = fetch(LIVE_HTML, marker.get('nightly_id'))
 
 實測（nightly 前的現況）：`線上部署等待：抓取 1 次；線上與本機位元組相同` —— 沒有誤等待。
 
+### 6.2 驗收腳本本身：零寫入、5.1 秒、但依賴網路
+
+`_verify_night.py`（205 項）是今晚最後一關。在信任它給出最終判決之前，有三件事必須成立，全部實測過：
+
+**（一）它不會寫任何東西。** 特別是它不能碰 `public/`——那是認證過的產物樹，publisher 會逐一雜湊。跑一次並前後快照：
+
+```
+public/ snapshot  : 423 files
+public/ after     : 423 files
+public/ ADDED     : 0 []
+public/ REMOVED   : 0 []
+public/ CHANGED   : 0 []
+```
+
+**（二）它夠快。** `elapsed: 5.1 s`。23:53 執行、00:05 postflight，中間綽綽有餘。
+
+**（三）它依賴網路，而且這裡有一個真實的缺口。** 腳本裡有兩個 URL：
+
+```
+https://walterliu168.github.io/tw-invest-suite/ai-ledger.html
+https://walterliu168.github.io/tw-invest-suite/data/ai-ledger.json
+```
+
+它已經用了 cache-buster（`?run=<nightly_id>` 加 `Cache-Control: no-cache`，docstring 說明這是為了避免 CDN 回舊版）。**但 cache-buster 解決的是「CDN 快取」，解決不了「GitHub Pages 還沒部署完」。** 若部署尚未完成，回源拿到的是上一個 commit 的檔案 → 驗收會對一次其實已經成功的發布報失敗。
+
+**修正：把等待移到驗收之前。** 原本填寫器是「先跑驗收（抓線上）→ 再做自己的位元組比對」，順序錯了，會出現「填寫器說位元組相同、驗收說 ACCEPTANCE FAILED」這種自相矛盾的報告。現在：
+
+```
+run_acceptance():
+    wait_for_publish()      # ← 先等線上追平本機位元組
+    subprocess(_verify_night.py)
+```
+
+`wait_for_publish()` 的規則與 §6.1 相同：位元組**完全相同**才算追平，最多 10 次、每次 20 秒；收據非 `verified` 就跳過等待（沒有東西可等，不必燒五分鐘）。
+
+**分工說明**：等待放在**填寫器**裡，`_verify_night.py` 本身**不改**。理由是它今晚的信任根——205 項斷言的行為已經驗證過，改它要重驗；而 runbook 指定的 23:53 動作本來就是跑填寫器，等待因此一定會擋在驗收前面。`_verify_night.py` 若被單獨執行，仍保有它原本的 cache-buster 保護。
+
+5 項正向對照（`_test_wait_before_acceptance.py`）：
+
+```
+2. retries until match     : tries=3 calls=3 elapsed=2.0s
+3. skips when not verified  : tries=0 calls=0
+4. order                   : ['wait', 'acceptance']
+5. survives a fetch error  : tries=3
+```
+
+第 4 項是這一節的重點：**順序**。第 5 項確認網路錯誤不會中止等待。
+
 ---
 
 ## 7. 誠實聲明：這份預檢不能保證什麼
