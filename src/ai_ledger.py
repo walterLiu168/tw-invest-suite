@@ -1497,6 +1497,13 @@ def build(date: str) -> dict:
     live_version_note = ('live 段跨越 ' + '／'.join(v['version'] for v in live_versions)
                           if len({v['version'] for v in live_versions}) > 1 else '')
 
+    # the independent import line, measured against the live window: the page
+    # prints what the second lineage actually holds instead of naming a date
+    # that the nightly rewrites every night (see _second_source_state)
+    with db.get_cursor() as cur:
+        second_source = _second_source_state(cur, [p['date'] for p in live])
+    second_source['measured_at'] = date
+
     # ---- the old rule calendar (exits evaluated only on published days)
     old_result = simulate(sessions, runs_by_date, flags, closes,
                           published_days_only=True, benchmark=benchmark)
@@ -1696,6 +1703,10 @@ def build(date: str) -> dict:
         # page prints this instead of naming dates in prose, which would go
         # stale the moment the next session writes a file
         'history_files': _history_files_vs_today(equity),
+        # the second lineage (daily_data) measured against the live window:
+        # the page prints the measurement, because a named date goes stale
+        # within hours of the publication
+        'second_source': second_source,
         'verdict': kind,
         'verdict_note': note,
         'live_verdict': live_kind,
@@ -1977,6 +1988,126 @@ def _history_files_vs_today(equity: list) -> dict:
             'directory': 'public/data/' + HISTORY_DIR}
 
 
+def _second_source_state(cur, window_dates: list) -> dict:
+    """Measure the independent import line against the live window.
+
+    `daily_data` is the second lineage: the legacy table that the nightly
+    rewrites at 23:30 from `daily_data2_full` (sync_legacy_tables.py).  It is
+    the only thing that could cross-check the live record's fills without
+    paying for an API, so the page has to say what it actually holds - and it
+    used to say it by naming a date ("the last priced day is 2026-09-01") and
+    a row count.  Both were true when they were written, and both are
+    rewritten every night, so a named date is false within hours of the
+    publication.
+
+    The measurement is a point-in-time reading of a table that keeps moving,
+    so the page states when it was taken.  `MAX(Date) WHERE Close > 0` scans
+    10.5M rows (~50s); the index on Date makes the descending lookup 1.2s,
+    which is what the nightly can afford.
+    """
+    rows = []
+    for day in window_dates:
+        cur.execute("""SELECT COUNT(*) AS n,
+                              SUM(CASE WHEN Close IS NOT NULL AND Close > 0 THEN 1 ELSE 0 END) AS priced
+                       FROM daily_data WHERE Date = %s""", (day,))
+        r = cur.fetchone()
+        n = int(r['n'] or 0)
+        priced = int(r['priced'] or 0)
+        rows.append({'date': day, 'rows': n, 'priced': priced, 'unpriced': n - priced})
+    cur.execute("""SELECT Date FROM daily_data
+                   WHERE Close IS NOT NULL AND Close > 0
+                   ORDER BY Date DESC LIMIT 1""")
+    last = cur.fetchone()
+    priced_dates = [r['date'] for r in rows if r['priced'] > 0]
+    return {
+        'table': 'daily_data',
+        'last_priced_date': str(last['Date'])[:10] if last else '',
+        'window_dates': len(rows),
+        'window_rows_total': sum(r['rows'] for r in rows),
+        'window_priced_dates': len(priced_dates),
+        'window_priced_date_list': priced_dates,
+        'window': rows,
+        'cross_checkable': bool(priced_dates),
+    }
+
+
+def _second_source_row(ss: dict) -> str:
+    """Row 14, derived from the measurement - no date is named in the source.
+
+    The headline follows the measurement: if the live window has days with a
+    price on the second lineage, the claim "there is no second source" is
+    false, so it cannot be printed.
+    """
+    if not ss:
+        return '<strong>（本次建頁沒有量到第二來源：live 窗是空的。）</strong>'
+    last = ss.get('last_priced_date') or '（沒有任何一天有價）'
+    priced_dates = ss.get('window_priced_date_list') or []
+    all_days = [r.get('date') for r in (ss.get('window') or [])]
+    window_days = ss.get('window_dates') or 0
+    window_priced = ss.get('window_priced_dates') or 0
+    measured_at = ss.get('measured_at') or ''
+    if priced_dates:
+        headline = (f'<strong>live 段有 {window_priced} 天可以在第二來源上交叉驗證，'
+                    f'其餘 {window_days - window_priced} 天不行</strong>')
+        unpriced_dates = [r['date'] for r in (ss.get('window') or [])
+                          if not (r.get('priced') or 0)]
+        detail = (f'live 窗有價的日期：<strong>{"、".join(priced_dates)}</strong>；'
+                  f'沒有價的日期：<strong>{"、".join(unpriced_dates) or "無"}</strong>'
+                  f'（live 窗 {window_days} 天、合計 {ss.get("window_rows_total"):,} 列）')
+        closing = ('沒有第二來源的那些天，live 記錄仍然<strong>無法自證</strong>。')
+    else:
+        headline = '<strong>live 段的價格沒有離線第二來源可以交叉驗證</strong>'
+        detail = (f'live 窗的 <strong>{window_days}</strong> 個發布日'
+                  f'（<strong>{"、".join(all_days) or "無"}</strong>；'
+                  f'合計 {ss.get("window_rows_total"):,} 列）在這條線上'
+                  '<strong>沒有任何一列有價</strong>')
+        closing = ('live 記錄要雙來源驗證必須現抓 API，'
+                   '這是這本帳目前<strong>無法自證</strong>的部分。')
+    return (f'{headline}：'
+            f'另一條匯入線 <code>daily_data</code> 的最後有價日'
+            f'（<strong>{measured_at}</strong> 建頁時量測）是 <strong>{last}</strong>；'
+            f'{detail}。'
+            '（這張表每晚 23:30 會被 <code>sync_legacy_tables.py</code> 用 '
+            '<code>daily_data2_full</code> 重寫，所以這個讀數只代表建頁當下，'
+            f'不是這張表的永久狀態；{closing}）')
+
+
+def _check_second_source(ss: dict, build_date) -> None:
+    """The second-source invariants, as its own function so they can be tested.
+
+    Every count the page prints has to add up, and the summary has to agree
+    with the days it summarises - otherwise the page would print a day it
+    never measured.  A wrong disclosure here is a wrong disclosure, not a
+    cosmetic one: it is the sentence that says whether the live record can be
+    cross-checked at all.
+    """
+    window = ss.get('window') or []
+    for row in window:
+        if (row.get('priced') or 0) + (row.get('unpriced') or 0) != row.get('rows'):
+            raise RenderAssertionError(
+                f'second_source.window.{row.get("date")}: priced({row.get("priced")}) + '
+                f'unpriced({row.get("unpriced")}) != rows({row.get("rows")})')
+    priced_days = [r for r in window if (r.get('priced') or 0) > 0]
+    if ss.get('window_priced_dates') != len(priced_days):
+        raise RenderAssertionError(
+            f'second_source.window_priced_dates({ss.get("window_priced_dates")}) is not '
+            f'the {len(priced_days)} measured day(s) with a price')
+    if ss.get('window_dates') != len(window):
+        raise RenderAssertionError(
+            f'second_source.window_dates({ss.get("window_dates")}) is not the '
+            f'{len(window)} measured day(s)')
+    if (ss.get('window_rows_total') or 0) != sum((r.get('rows') or 0) for r in window):
+        raise RenderAssertionError(
+            'second_source.window_rows_total does not match the measured rows')
+    if bool(ss.get('cross_checkable')) != bool(priced_days):
+        raise RenderAssertionError(
+            'second_source.cross_checkable does not match the measured window')
+    if ss.get('measured_at') and ss.get('measured_at') != build_date:
+        raise RenderAssertionError(
+            f'second_source.measured_at({ss.get("measured_at")}) is not the build '
+            f'date({build_date})')
+
+
 def write(date: str, public: Path) -> dict:
     payload = build(date)
     data_dir = public / 'data'
@@ -2147,6 +2278,15 @@ def check_page_numbers(payload: dict) -> list[str]:
     for row in hist.get('rows') or []:
         for key in ('published_equity', 'today_equity', 'delta'):
             required[f'history_files.{row.get("date")}.{key}'] = row.get(key)
+    # the second source (the independent import line): the page prints these
+    # numbers, so they have to exist and they have to add up
+    ss = payload.get('second_source') or {}
+    for key in ('table', 'measured_at', 'last_priced_date', 'window_dates',
+                'window_rows_total', 'window_priced_dates', 'cross_checkable'):
+        required[f'second_source.{key}'] = ss.get(key)
+    for row in ss.get('window') or []:
+        for key in ('rows', 'priced', 'unpriced'):
+            required[f'second_source.window.{row.get("date")}.{key}'] = row.get(key)
     for account, rows in (('live_account', (payload.get('kill_switch') or {}).get('live_account')),
                           ('shadow_account', (payload.get('kill_switch') or {}).get('shadow_account'))):
         for row in rows or []:
@@ -2244,6 +2384,10 @@ def check_page_numbers(payload: dict) -> list[str]:
             raise RenderAssertionError(
                 f'history_files.{row.get("date")}: delta {delta!r} is not '
                 f'{today!r} - {published!r}')
+    # the second source: the per-day counts have to add up, and the summary
+    # has to agree with the days it summarises - otherwise the page would
+    # print a day it never measured
+    _check_second_source(payload.get('second_source') or {}, payload.get('date'))
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -2798,10 +2942,9 @@ def render_html(payload: dict) -> str:
         '全樣本 <strong>3,220 個「部位×交易日」全部都有資料庫收盤價 → 0 次觸發</strong>'
         '（live 窗也是 0）。'
         '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。</td></tr>'
-        '<tr><th class="rowhead">14</th><td><strong>live 段的價格沒有離線第二來源可以交叉驗證</strong>：'
-        '另一條匯入線 <code>daily_data</code> 的收盤價<strong>最後一天是 2026-09-01</strong>'
-        '（live 窗 11-25／11-26／11-27 各有 1,963 列，但收盤價欄全部是 NULL）。'
-        '→ live 記錄要雙來源驗證必須現抓 API，這是這本帳目前<strong>無法自證</strong>的部分。</td></tr>'
+        '<tr><th class="rowhead">14</th><td>'
+        + _second_source_row(payload.get('second_source') or {})
+        + '</td></tr>'
         '</tbody></table></section>')
 
     live_block = ''
