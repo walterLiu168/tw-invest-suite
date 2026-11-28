@@ -521,9 +521,12 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
     pending_buys: list[dict] = []
     # Where every fill price came from.  D069 made the database the price
     # source; this counts it instead of asserting it, so the page can state a
-    # measurement: fills that had to fall back to the published snapshot
-    # column (which is a display column and can be misaligned) are counted.
-    price_source = {'db': 0, 'snapshot': 0}
+    # measurement.  D070 removed the last path that could fill from the
+    # published snapshot column (a display column - which is exactly what was
+    # misaligned), so 'snapshot' is now structurally 0 and the page says so;
+    # 'missing' counts fills that did not happen because the database had no
+    # price for that session.
+    price_source = {'db': 0, 'snapshot': 0, 'missing': 0}
     known_equity = capital
     weight = weight if weight is not None else RULES['weight']
     max_positions = max_positions if max_positions is not None else RULES['max_positions']
@@ -801,6 +804,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
                 continue
             price = opens.get((ticker, date))
             if price is None:
+                price_source['missing'] += 1
                 continue
             sell(ticker, date, price, order['reason'], policy)
             price_source['db'] += 1
@@ -816,6 +820,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
                 continue
             price = opens.get((ticker, date))
             if not price:
+                price_source['missing'] += 1
                 continue
             if buy(order['pick'], date, price, policy):
                 price_source['db'] += 1
@@ -828,6 +833,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
             reason = None
             price = closes.get((ticker, date))
             if price is None:
+                price_source['missing'] += 1
                 continue
             if ticker in danger:
                 reason = 'danger_maintenance'
@@ -867,18 +873,20 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
             # closes).  Filling at the published snapshot made one fill - 2308
             # on 2026-09-01 - execute at 1825.0 instead of the 1865.0 close
             # the market actually had that day, which flattered the account.
-            # The database is the price source here; the published column is
-            # for display and audit.
+            # D070 removed the fallback entirely: the published column can
+            # never be a fill price again.  If the database has no price for
+            # this session there is no fill - counted, not silent, exactly
+            # like the other fill paths.
             db_price = closes.get((ticker, date))
-            price = db_price if db_price is not None else pick['close']
-            if not price:
+            if not db_price:
+                price_source['missing'] += 1
                 continue
             if next_open:
                 pending_buys.append({'ticker': ticker, 'pick': pick})
             else:
                 # count the source of the fill price that actually happens
-                if buy(pick, date, price, policy):
-                    price_source['db' if db_price is not None else 'snapshot'] += 1
+                if buy(pick, date, db_price, policy):
+                    price_source['db'] += 1
                     traded_today.add(ticker)
 
         # ---- 4. mark to market
@@ -1663,9 +1671,12 @@ def build(date: str) -> dict:
         'rules': RULES,
         'price_source': {
             # The price every fill came from, counted rather than asserted:
-            # 'db' = the database's close on the session date, 'snapshot' = the
-            # published close_at_pick column (a display column - it can be
-            # misaligned, which is what D069 fixed).
+            # 'db' = the database's close on the session date (or the next
+            # session's open, when the fill happens at the next open);
+            # 'snapshot' = fills priced from the published close_at_pick
+            # column - D070 removed that path, so it is structurally 0;
+            # 'missing' = fills that did not happen because the database had
+            # no price for that session.
             'account': dict(result.get('price_source') or {}),
             'shadow': dict(shadow_result.get('price_source') or {}),
             'account_trades': len(result.get('trades') or []),
@@ -2083,7 +2094,7 @@ def check_page_numbers(payload: dict) -> list[str]:
     for key in ('account_trades', 'shadow_trades'):
         required[f'price_source.{key}'] = price_src.get(key)
     for track, counts in (('account', ps_account), ('shadow', ps_shadow)):
-        for key in ('db', 'snapshot'):
+        for key in ('db', 'snapshot', 'missing'):
             required[f'price_source.{track}.{key}'] = counts.get(key)
     for account, rows in (('live_account', (payload.get('kill_switch') or {}).get('live_account')),
                           ('shadow_account', (payload.get('kill_switch') or {}).get('shadow_account'))):
@@ -2162,6 +2173,14 @@ def check_page_numbers(payload: dict) -> list[str]:
         if db + snap != trades_n:
             raise RenderAssertionError(
                 f'price_source.{track}: db({db}) + snapshot({snap}) != trades({trades_n})')
+        # D070: the published snapshot column is not a price source any more.
+        # If this ever fires, a fill was priced from a display column - which
+        # is what D069 proved can be misaligned - and the page would be
+        # printing a price the market never had.
+        if snap != 0:
+            raise RenderAssertionError(
+                f'price_source.{track}: {snap} fill(s) priced from the published '
+                f'snapshot column; that path was removed in D070')
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -2670,13 +2689,19 @@ def render_html(payload: dict) -> str:
         '<strong>這一頁的數字已經是修正後的版本</strong>（帳本每晚重算）；'
         '2026-11-27 那一次發布的版本含著那一筆錯位成交。'
         f'<strong>成交價的來源是數出來的，不是宣稱的</strong>：'
-        f'本帳 <strong>{_num(price_src.get("account_trades"))}</strong> 筆成交裡，'
-        f'<strong>{_num(ps_account.get("db"))}</strong> 筆的價格直接來自資料庫'
-        f'（當天收盤，或下一交易日開盤），'
-        f'用已發布快照欄位 <code>close_at_pick</code> 當成交價的：'
-        f'<strong>{_num(ps_account.get("snapshot"))}</strong> 筆；'
-        f'影子帳 {_num(price_src.get("shadow_trades"))} 筆成交 → 同樣 '
-        f'{_num(ps_shadow.get("snapshot"))} 筆。'
+        f'<strong>成交價只有一個來源：資料庫</strong>'
+        f'（當天收盤；次日開盤成交時用下一交易日的開盤）。'
+        f'已發布的 <code>close_at_pick</code> 欄位'
+        f'<strong>永遠不會</strong>被當成成交價'
+        f'（2026-11-28 起這條後備路徑已從程式移除）。'
+        f'本帳 <strong>{_num(price_src.get("account_trades"))}</strong> 筆成交 → '
+        f'<strong>{_num(ps_account.get("db"))}</strong> 筆的價格來自資料庫、'
+        f'<strong>{_num(ps_account.get("snapshot"))}</strong> 筆來自顯示欄位、'
+        f'<strong>{_num(ps_account.get("missing"))}</strong> 筆因為資料庫沒有當天價格而沒有成交；'
+        f'影子帳 <strong>{_num(price_src.get("shadow_trades"))}</strong> 筆成交 → '
+        f'<strong>{_num(ps_shadow.get("db"))}</strong> 筆來自資料庫、'
+        f'<strong>{_num(ps_shadow.get("snapshot"))}</strong> 筆來自顯示欄位、'
+        f'<strong>{_num(ps_shadow.get("missing"))}</strong> 筆因缺價而沒有成交。'
         '<strong>但 live 歷史檔沒有跟著改</strong>：'
         '<code>public/data/ai-ledger-history/</code> 底下 11-25／11-26／11-27 三個檔案'
         '寫的是<strong>修正前</strong>的權益（那一筆錯位成交還算在裡面）。'
@@ -2684,6 +2709,16 @@ def render_html(payload: dict) -> str:
         '要改寫已發布的前瞻紀錄是<strong>你的決定</strong>，不是程式自動做的事；'
         '這一頁與 <code>public/data/ai-ledger.json</code> 已經是修正後的數字，'
         '要看修正後的 live 權益請以這一頁為準。</td></tr>'
+        '<tr><th class="rowhead">13</th><td><strong>價格後備只有一種，而且從沒被用到</strong>：'
+        '部位在某一天沒有收盤價時，帳本<strong>以成本價估值</strong>'
+        '（不是用顯示欄位、也不是用上一個有效收盤）。'
+        '全樣本 <strong>3,220 個「部位×交易日」全部都有資料庫收盤價 → 0 次觸發</strong>'
+        '（live 窗也是 0）。'
+        '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。</td></tr>'
+        '<tr><th class="rowhead">14</th><td><strong>live 段的價格沒有離線第二來源可以交叉驗證</strong>：'
+        '另一條匯入線 <code>daily_data</code> 的收盤價<strong>最後一天是 2026-09-01</strong>'
+        '（live 窗 11-25／11-26／11-27 各有 1,963 列，但收盤價欄全部是 NULL）。'
+        '→ live 記錄要雙來源驗證必須現抓 API，這是這本帳目前<strong>無法自證</strong>的部分。</td></tr>'
         '</tbody></table></section>')
 
     live_block = ''
