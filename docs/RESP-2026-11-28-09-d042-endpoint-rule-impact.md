@@ -83,3 +83,24 @@ $ws='C:\Users\icemo\.minimax\sessions\mvs_d5d4478672d348c198f76ab3ba6bd348\works
 C:\Python314\python.exe -X utf8 "$ws\_d042_endpoint_measure.py"   # 三個變體 × 59 場
 C:\Python314\python.exe -X utf8 "$ws\_analyze_d042.py"           # 逐場表與統計
 ```
+
+## 7. 實作落點：可以完全避開別人未提交的檔案
+
+端點規則的直覺落點是 `scripts/db_client.py` 的 `long_term_returns_batch()`，
+但**那個檔案目前有別人未提交的改動**（159 行：KD／VolumeBurst 功能）→ 不能動。
+
+查證後有乾淨落點：
+
+| 檔案 | 在 SOURCE_FILES | repo vs runtime | 工作區狀態 |
+|---|---|---|---|
+| `scripts/market_screen.py` | 是 | **一致** | **乾淨**（無未提交改動） |
+| `scripts/db_client.py` | 是 | 一致 | **有別人的未提交改動 → 不碰** |
+
+端點規則可以實作在 `scripts/market_screen.py`（呼叫端），
+把「端點日期 → 30 個交易日內否則視為缺值」這一段放在那裡，
+`db_client` 的既有函式保持不動。
+
+唯一的額外步驟：`market_screen.py` 在 SOURCE_FILES 內，
+改完必須**同時更新 runtime 副本**（`source_hashes()` 要求 runtime == repo），
+這是部署動作（repo 以前做過：44a153f29 "deploy verified scheduler sources"）。
+建議節奏：白天改 + 本機驗證 → 部署 runtime → 隔天 06:20 的選股才用新規則。
