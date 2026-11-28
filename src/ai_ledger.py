@@ -519,6 +519,11 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
     equity: list[dict] = []
     pending_sells: list[dict] = []
     pending_buys: list[dict] = []
+    # Where every fill price came from.  D069 made the database the price
+    # source; this counts it instead of asserting it, so the page can state a
+    # measurement: fills that had to fall back to the published snapshot
+    # column (which is a display column and can be misaligned) are counted.
+    price_source = {'db': 0, 'snapshot': 0}
     known_equity = capital
     weight = weight if weight is not None else RULES['weight']
     max_positions = max_positions if max_positions is not None else RULES['max_positions']
@@ -798,6 +803,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
             if price is None:
                 continue
             sell(ticker, date, price, order['reason'], policy)
+            price_source['db'] += 1
             traded_today.add(ticker)
         for order in pending_buys:
             if blocked:
@@ -812,6 +818,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
             if not price:
                 continue
             if buy(order['pick'], date, price, policy):
+                price_source['db'] += 1
                 traded_today.add(ticker)
         pending_sells, pending_buys = [], []
 
@@ -837,6 +844,7 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
                 pending_sells.append({'ticker': ticker, 'reason': reason})
             else:
                 sell(ticker, date, price, reason, policy)
+                price_source['db'] += 1
                 traded_today.add(ticker)
 
         # ---- 3. entries: the published long picks, in published order
@@ -861,13 +869,16 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
             # the market actually had that day, which flattered the account.
             # The database is the price source here; the published column is
             # for display and audit.
-            price = closes.get((ticker, date)) or pick['close']
+            db_price = closes.get((ticker, date))
+            price = db_price if db_price is not None else pick['close']
             if not price:
                 continue
             if next_open:
                 pending_buys.append({'ticker': ticker, 'pick': pick})
             else:
+                # count the source of the fill price that actually happens
                 if buy(pick, date, price, policy):
+                    price_source['db' if db_price is not None else 'snapshot'] += 1
                     traded_today.add(ticker)
 
         # ---- 4. mark to market
@@ -886,7 +897,8 @@ def simulate(sessions, runs_by_date, flags, closes, opens=None, *,
         kill['equity'].append(equity[-1])
 
     return {'trades': trades, 'equity': equity, 'cash': state['cash'],
-            'positions': positions, 'kill_switch': kill}
+            'positions': positions, 'kill_switch': kill,
+            'price_source': price_source}
 
 
 EXIT_TEXT = {
@@ -1649,6 +1661,16 @@ def build(date: str) -> dict:
         'savings_rate': SAVINGS_RATE,
         'live_start': LIVE_START,
         'rules': RULES,
+        'price_source': {
+            # The price every fill came from, counted rather than asserted:
+            # 'db' = the database's close on the session date, 'snapshot' = the
+            # published close_at_pick column (a display column - it can be
+            # misaligned, which is what D069 fixed).
+            'account': dict(result.get('price_source') or {}),
+            'shadow': dict(shadow_result.get('price_source') or {}),
+            'account_trades': len(result.get('trades') or []),
+            'shadow_trades': len(shadow_result.get('trades') or []),
+        },
         'rule_text': [{'id': rid, 'text': text} for rid, text in RULE_TEXT],
         'position_count_evidence': copy.deepcopy(POSITION_COUNT_EVIDENCE),
         'rebalance_evidence': copy.deepcopy(REBALANCE_EVIDENCE),
@@ -2018,6 +2040,11 @@ def check_page_numbers(payload: dict) -> list[str]:
     rand = (payload.get('shadow_track') or {}).get('random_cap_profile') or {}
     pce = payload.get('position_count_evidence') or {}
     pce_case = pce.get('current_n_case') or {}
+    # the price every fill came from (D069): the page states this as a
+    # measurement, so it has to be a real measurement
+    price_src = payload.get('price_source') or {}
+    ps_account = price_src.get('account') or {}
+    ps_shadow = price_src.get('shadow') or {}
 
     # the headline numbers the page always shows
     for key in ('net_return', 'excess_vs_savings', 'savings_period_return',
@@ -2051,6 +2078,13 @@ def check_page_numbers(payload: dict) -> list[str]:
     circuit = (payload.get('kill_switch') or {}).get('circuit') or {}
     required['kill_switch.circuit.cooldown_days'] = circuit.get('cooldown_days')
     required['kill_switch.circuit.states'] = circuit.get('states')
+    # the price every fill came from: the page prints these counts, so they
+    # have to exist and they have to add up to the number of trades
+    for key in ('account_trades', 'shadow_trades'):
+        required[f'price_source.{key}'] = price_src.get(key)
+    for track, counts in (('account', ps_account), ('shadow', ps_shadow)):
+        for key in ('db', 'snapshot'):
+            required[f'price_source.{track}.{key}'] = counts.get(key)
     for account, rows in (('live_account', (payload.get('kill_switch') or {}).get('live_account')),
                           ('shadow_account', (payload.get('kill_switch') or {}).get('shadow_account'))):
         for row in rows or []:
@@ -2117,6 +2151,17 @@ def check_page_numbers(payload: dict) -> list[str]:
         required[f'rebalance_evidence.best_looking_cell.{key}'] = rbe_best.get(key)
 
     checked = []
+    # the price-source counts have to add up to the number of trades: a fill
+    # whose source is unaccounted for is a silent hole in the D069 fix
+    for track, counts in (('account', ps_account), ('shadow', ps_shadow)):
+        db = counts.get('db')
+        snap = counts.get('snapshot')
+        trades_n = price_src.get('account_trades' if track == 'account' else 'shadow_trades')
+        if db is None or snap is None or trades_n is None:
+            continue          # missing values are caught by the required list above
+        if db + snap != trades_n:
+            raise RenderAssertionError(
+                f'price_source.{track}: db({db}) + snapshot({snap}) != trades({trades_n})')
     # the circuit breaker's own counters: a counter above its own maximum, a
     # negative count or a state outside the three states is a broken
     # measurement, not a measurement
@@ -2215,6 +2260,9 @@ def render_html(payload: dict) -> str:
     cap_prof = (payload.get('walter_account') or {}).get('market_cap_profile') or {}
     shadow_prof = (payload.get('shadow_track') or {}).get('market_cap_profile') or {}
     rand_prof = (payload.get('shadow_track') or {}).get('random_cap_profile') or {}
+    price_src = payload.get('price_source') or {}
+    ps_account = price_src.get('account') or {}
+    ps_shadow = price_src.get('shadow') or {}
     date = payload['date']
     verdict = payload.get('verdict', 'unknown')
     mark = {'has_edge': '✅', 'weak_edge': '⚠️', 'no_edge': '❌', 'unknown': '⚪'}.get(verdict, '⚪')
@@ -2621,6 +2669,14 @@ def render_html(payload: dict) -> str:
         '那是價格沒動的巧合）。'
         '<strong>這一頁的數字已經是修正後的版本</strong>（帳本每晚重算）；'
         '2026-11-27 那一次發布的版本含著那一筆錯位成交。'
+        f'<strong>成交價的來源是數出來的，不是宣稱的</strong>：'
+        f'本帳 <strong>{_num(price_src.get("account_trades"))}</strong> 筆成交裡，'
+        f'<strong>{_num(ps_account.get("db"))}</strong> 筆的價格直接來自資料庫'
+        f'（當天收盤，或下一交易日開盤），'
+        f'用已發布快照欄位 <code>close_at_pick</code> 當成交價的：'
+        f'<strong>{_num(ps_account.get("snapshot"))}</strong> 筆；'
+        f'影子帳 {_num(price_src.get("shadow_trades"))} 筆成交 → 同樣 '
+        f'{_num(ps_shadow.get("snapshot"))} 筆。'
         '<strong>但 live 歷史檔沒有跟著改</strong>：'
         '<code>public/data/ai-ledger-history/</code> 底下 11-25／11-26／11-27 三個檔案'
         '寫的是<strong>修正前</strong>的權益（那一筆錯位成交還算在裡面）。'
