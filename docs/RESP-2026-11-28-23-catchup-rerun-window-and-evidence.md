@@ -406,3 +406,92 @@ doc 21 說的是：catchup 不會救「nightly 在改寫 `public/` 之前就失�
 2. **`nightly-health` 排程要進「發布相關排程」清單**：任何只列部分排程的檢查都會漏掉它——今晚我就漏了。
 3. **發布要有互斥**：兩個發布者同時推同一份內容，靠的是「輸的會被 git 拒、而勝者最後寫收據」這個巧合，而不是設計。應該有 lock。
 4. **認證與驗收之間的上游寫入要納入**：帳本的輸入表（`daily_data2_full`／`finmind_taiwan_margin_maintenance`）在 23:00 會被另一個專案改寫，這個跨專案耦合目前沒有任何一道閘門看得到。
+## 9. 今晚實測（00:47）：三場 nightly、兩個發布者全滅、復原發布才上線
+
+§8 記到 22:46（第二場是 22:30 啟動的）。**接下來發生的事把 §4、§8.3、§8.4 的預期全部推翻**，而且推翻的方式不是我推錯數字，是**我推錯了機制**。這裡只寫實測事實與機制，預期留在前面各節當作「我當時以為什麼」。
+
+### 9.1 三場 nightly，數字逐位相同
+
+| 場 | 啟動者 | 時間 | 結果 |
+| --- | --- | --- | --- |
+| A | `tw-invest-suite-daily-report` | 21:30:02 → 22:09:55 | 7 個 stage 全部 exit=0，認證成功 |
+| B | `tw-invest-suite-nightly-health`（22:30:30 啟動，PT5M） | 22:30:04 → 23:11:29 | 7 個 stage 全部 exit=0，認證成功 |
+| C | `tw-invest-suite-certification-catchup`（23:30） | 23:30:02 → 00:10:53 | 7 個 stage 全部 exit=0，認證成功 |
+
+三場的決定性數字**逐位相同**：`ai_ledger_net = −0.2327313409487498`、`excess = −0.07507599958810818`、`max_drawdown = −0.3622960605054051`、97 筆、部位 5、權益 767,268.6590512502、頁面 97,220 bytes、影子帳 −0.009166259692499956／市場 −0.15765534136064163／超額 +0.14848908166814168。
+
+**為什麼會逐位相同**：帳本輸入表的快照在 22:37／22:52／22:55／23:08／23:12／23:33 共六次量測，**值欄位 sha256 全同**（`daily_data2_full` `300e2179b969…`／`finmind_taiwan_margin_maintenance` `19ab96a97fc9…`／`market_screen_picks` `b0973ed704a8…`／`market_screen_runs` `4fcb0be39ec8…`／`daily_data` 群組計數 `cfc3f82f6ae5…`）。**§8.5 担心的 23:00 canonical 刷新沒有改到任何一格價格或維持率** → 三場是同一份資料的三次重算，不是資料在動。
+
+### 9.2 死因不是 SHA 不符，是**狀態閘門**（今晚第 8 次推翻）
+
+`publish_ghpages.py` 的閘門順序（runtime 實檔）：
+
+```
+:121  marker = ps.verify_marker()          # 第一道
+:122  root, manifest = prepare_site(marker) # 複製 public/ 全樹＋manifest 的 2,050 個 artifact，約 5 分鐘
+:123  print("PREPARED ...")
+:137  verify_staged(root, manifest)         # 逐一比對 artifact 的 SHA
+:138  ps.verify_marker(marker)              # 第二道：no changed sources/artifacts while preparing
+```
+
+`verify_marker()`（`pipeline_state.py:589`）要求 **MARKER（`last_completed.json`）與 STATE（`pipeline_run.json`）兩個檔案是同一場**且都 `status=ok`。
+
+**第一個發布者（排程 `tw-invest-suite-publish`）**：
+
+- 22:50 啟動。我 23:04 手動觸發 `tw-invest-suite-sync-legacy`（`Start-ScheduledTask` 可以；**`Disable-ScheduledTask`／`Enable-ScheduledTask` 被拒：Access is denied**）→ rc=0、`SYNC_VERIFY mismatch=0`、**只寫 4 張 legacy 表**（不動帳本的價格來源）→ 發布**提前**到 23:25:09。
+- 23:25:09 第一道 `verify_marker()` 通過（那時 STATE 還是場 B）。
+- 23:25:09 → `prepare_site()` 花約 5 分鐘複製 2,050 個 artifact。
+- **23:30:02 場 C 啟動，把 STATE 換掉了。**
+- **23:30:04 死在第二道 `verify_marker()`**。證據：`publish_ghpages_20261128_232509.log` **全檔只有 238 bytes、只有 `PREPARED` 一行**，最後寫入時間 23:30:04。
+
+**第二個發布者（catchup 自己的發布，23:33:32）**：死在**同一道閘門**，`nightly is incomplete/failed or marker belongs to another run`（`pipeline_state.py:589`）。
+
+**所以我推錯的是**：我先前只算了 artifact 的 SHA 檢查（`verify_staged`），**漏了 `verify_marker()` 的雙檔一致性**。§8.3 寫的「排程發布預期會失敗（SHA 不符）」是錯的——SHA 對得上，是狀態閘門擋下來的。
+
+**publish 整段要 8.4 分鐘**（光複製 2,050 個 artifact 就 5 分鐘），不是我想像的 1 分鐘。**任何在 publish 期間會換掉 STATE 的事件，都足以讓這場發布死掉。**
+
+### 9.3 23:30 那場的 catchup 死在 PT5M 上限裡
+
+- `tw-invest-suite-nightly-health` 的 `ExecutionTimeLimit = PT5M` → 5 分鐘後 shell 被殺（rc = **267014 TERMINATED**）。**但它 spawn 的 catchup／run_daily／render 全部活著**（PID 逐一確認）→ **「rc 被終止」≠「沒做事」**。
+- catchup 跑完 nightly（→ 場 C 認證成功 00:10:53）就死了：**沒有發布、沒有留下任何輸出**（stdout 接到死管道）。
+- `nightly_health_daily.ps1:35` 的條件是 `if ((Get-Date).Hour -ge 6)` → **00:00～05:59 的 catchup 根本不執行**（23:30 符合、00:30 不符合）。**深夜只有每小時那支 `tw-invest-suite-certification-catchup`（PT3H）在負責。**
+
+### 9.4 我做了什麼、沒做什麼
+
+**00:29 實測**：`pipeline_state.py verify` → **PASS**；`artifacts_intact(marker)` → **True**；`tonight marker ready=True`／`publication matches marker=False`／`owner_alive=False` → 走 runbook 既定的「**已認證但未發布 → 只發布、不重跑 nightly**」分支。
+
+**00:38:39 → 00:47:09**：
+
+| 時間 | 事件 |
+| --- | --- |
+| 00:38:39 | `_tonight_retry.py --run` 啟動；所有閘門照跑（`verify_marker` → `prepare_site` → `verify_staged` → 第二道 `verify_marker` → push → `remote_verify` → postflight after-publish → dashboard → 第二次 push → 收據） |
+| 00:45:23 | 收據寫成 `status=verified`／`report_status=verified`／`postflight_exit=0`／`published_commit=52b4a1db…` |
+| 00:45:26 | postflight `phase=after_publish` → `overall_pass=true`（market_screen 24/24 active、company_null 1,963 檔 0 null、industry_count 1,974、7 個 task 全 pass） |
+| 00:46:49 | `publish_ghpages_daily.ps1 done (exit 0)`；Groove-Lab 複製 2,053 檔 |
+| —— | Telegram `message_id=4657`（`already_sent=True`） |
+
+**沒有做的事**：
+
+- **沒有手動推 gh-pages**（會繞過狀態閘門 ＋ postflight／dashboard／收據，變成「推上去但沒有收據」的版本）。
+- **沒有殺第三場**（殺掉它就沒有任何一場能通過 `verify_marker()`，交付會更晚）。
+- **沒有停用任何排程**（`Disable-ScheduledTask` 權限被拒；任務維持啟用、行為未被改動）。
+- **沒有動任何 hashed 檔案**（`src/**`、`scripts/**`）——21:30 之後一律不動。
+
+### 9.5 對本文件前面各節的更正
+
+| 節 | 當時寫的 | 實測 |
+| --- | --- | --- |
+| §2 | 今晚 23:00 的 catchup 會重跑整條 nightly | **23:00 那支讓路**（`NIGHTLY_ALREADY_RUNNING`）；真正重跑的是 **22:30 的 nightly-health** |
+| §4.3 | 驗收時點是 23:55 之後 | **兩個發布者全滅 → 實際驗收時點 00:47** |
+| §8.3 | 排程發布預期會失敗（SHA 不符） | **錯**；死因是 `verify_marker()` 的狀態閘門 |
+| §8.4 | 兩個發布者同時推，會不會壞掉？ | **會，而且已經壞了** |
+| §8.5 | 23:00 canonical 刷新可能改寫最近 30 個交易日 | **值欄位六次快照全同 → 沒有改到任何一格** |
+
+### 9.6 這一節帶出的明天工作項（待授權，今天不動）
+
+1. **publish 加互斥鎖**，並且**在 `prepare_site()` 的 5 分鐘裡鎖住 STATE**（現在任何換掉 STATE 的事件都足以讓發布死掉）。
+2. **`certified_for()` 的過寬要修**：今晚場 B 與場 C 都是被它觸發的——marker 已是今晚的場次、publication 還是昨晚的 → 回 False → 重跑整條 nightly。場 B 純粹多跑 40 分鐘；**場 C 換掉 STATE，間接讓兩個發布者全滅**。
+3. **`nightly-health` 排程要修三處**：trigger 的「22:30 ＋ 每 30 分鐘重複 4 小時」、`ExecutionTimeLimit=PT5M`（只殺 shell、留下孤兒行程）、`Hour -ge 6`（深夜不執行 catchup）。
+4. **`nightly-health` 必須進所有「發布相關排程」清單**——今晚我漏了它，漏的方式就是只列六支。
+5. **`PT5M` 這種上限不該配「會 spawn 長工作」的路徑**：要嘛把上限拉高，要嘛不要讓它 spawn。
+6. **跨專案耦合仍然沒有閘門看得到**：帳本輸入表在 23:00 被另一個專案改寫（今晚剛好值沒動），這件事沒有任何一道閘門檢查。
