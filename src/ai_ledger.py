@@ -1539,6 +1539,9 @@ def build(date: str) -> dict:
                              entry_filter=mean_reversion, benchmark=benchmark,
                              kill_scope='live-segment')
     shadow_equity = shadow_result['equity']
+    # how concentrated the shadow track's realised P&L is: measured, because
+    # both the closed-trade count and the concentration move with the sample
+    shadow_conc = _shadow_concentration(shadow_result)
     shadow_total = metrics(shadow_equity, benchmark)
     shadow_live = [p for p in shadow_equity if p['date'] >= LIVE_START]
     shadow_live_total = segment_metrics(shadow_equity, benchmark, shadow_live)
@@ -1901,6 +1904,7 @@ def build(date: str) -> dict:
             'summary': shadow_summary,
             'whole_lot_300w': shadow_whole,
             'trades': len(shadow_result['trades']),
+            'concentration': shadow_conc,
             'positions': shadow_result['positions'],
             'cash': shadow_result['cash'],
             'equity': shadow_equity,
@@ -1922,7 +1926,8 @@ def build(date: str) -> dict:
                 f'但樣本只有 2026-08～11 一段 {len(shadow_equity)} 個交易日'
                 '（其中 8、9 月其實是上漲的），跨 regime 未驗證；'
                 '而且成交假設會左右正負號（FILL-CLOSE 與 FILL-NEXT-OPEN 的結果不同）——'
-                '21 筆已平倉交易、前 3 筆貢獻 293% 的實現損益，這是噪音不是 edge。',
+                f'{shadow_conc["closed_trades"]} 筆已平倉交易、前 3 筆貢獻 '
+                f'{shadow_conc["top3_share_pct"]}% 的實現損益，這是噪音不是 edge。',
                 '**這個影子帳的進場池有一段建在壞掉的特徵值上**：'
                 '2026-08-31 那一場發佈的 24 檔精選，整欄都是佔位值'
                 '（e60 與 e240 全部 0.000000、market_cap 是 0、score 恆為 99.0000）；'
@@ -2117,6 +2122,31 @@ def _check_second_source(ss: dict, build_date) -> None:
         raise RenderAssertionError(
             f'second_source.measured_at({ss.get("measured_at")}) is not the build '
             f'date({build_date})')
+
+
+def _shadow_concentration(shadow_result: dict) -> dict:
+    """How concentrated the shadow track's realised P&L is.
+
+    The claim is "the realised P&L is a few trades, so it is noise, not an
+    edge".  It was written as two numbers in prose, and both of them move:
+    the shadow sample grows with every published session, so the closed-trade
+    count changes, and a price correction changes the fills.  Measured here,
+    from the shadow replay the build already ran.
+    """
+    trades = shadow_result.get('trades') or []
+    pnl = [float(t.get('pnl') or 0.0) for t in trades
+           if str(t.get('action') or '').lower() in ('sell', 'close')
+           and t.get('pnl') is not None]
+    total = sum(pnl)
+    top3 = sum(sorted(pnl, reverse=True)[:3])
+    return {
+        'trades': len(trades),
+        'closed_trades': len(pnl),
+        'realised_total': round(total, 2),
+        'top3': round(top3, 2),
+        'top3_share_pct': (round(100.0 * abs(top3) / abs(total), 1)
+                           if total else None),
+    }
 
 
 def _position_profile(equity: list) -> dict:
@@ -2408,6 +2438,10 @@ def check_page_numbers(payload: dict) -> list[str]:
         required[f'position_profile.{key}'] = profile.get(key)
     required['position_profile.by_count'] = profile.get('by_count')
     required['position_profile.idle_cash_by_count'] = profile.get('idle_cash_by_count')
+    # the shadow track's realised-P&L concentration: the page prints both numbers
+    conc = (payload.get('shadow_track') or {}).get('concentration') or {}
+    for key in ('trades', 'closed_trades', 'realised_total', 'top3', 'top3_share_pct'):
+        required[f'shadow_track.concentration.{key}'] = conc.get(key)
     # the rule-calendar sample: the page prints how many trading days the
     # sample has and how many of them had no published picks
     required['sample_days'] = _sample_days(payload)
@@ -2515,6 +2549,23 @@ def check_page_numbers(payload: dict) -> list[str]:
     _check_second_source(payload.get('second_source') or {}, payload.get('date'))
     # the position profile has to agree with the equity curve it came from
     _check_position_profile(payload.get('position_profile') or {})
+    # the shadow track's concentration has to agree with its own trades
+    shadow = payload.get('shadow_track') or {}
+    conc = shadow.get('concentration') or {}
+    if conc.get('trades') != shadow.get('trades'):
+        raise RenderAssertionError(
+            f'shadow_track.concentration.trades({conc.get("trades")}) is not the '
+            f'shadow trade count({shadow.get("trades")})')
+    if (conc.get('closed_trades') or 0) > (conc.get('trades') or 0):
+        raise RenderAssertionError(
+            'shadow_track.concentration has more closed trades than trades')
+    if conc.get('top3_share_pct') is not None and conc.get('realised_total'):
+        want = round(100.0 * abs(conc.get('top3') or 0.0)
+                     / abs(conc.get('realised_total') or 0.0), 1)
+        if abs(want - conc.get('top3_share_pct')) > 0.05:
+            raise RenderAssertionError(
+                f'shadow_track.concentration.top3_share_pct'
+                f'({conc.get("top3_share_pct")}) is not {want}')
     if _unevaluated_days(payload) > _sample_days(payload):
         raise RenderAssertionError(
             'more unevaluated trading days than trading days')
