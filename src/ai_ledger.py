@@ -1720,8 +1720,65 @@ def build(date: str) -> dict:
                                   '<strong>2026-11-26（D043）修正前</strong>，同一個母體上新版只讓帳戶在 '
                                   '17～27% 的日子可交易（半開後視窗仍含空倉日、立刻又被擋回去）；'
                                   '<strong>加入「半開後 20 個新交易日的暖身期」＋「counter 的單位改成視窗」'
-                                  '之後，可交易天數占比回到 87.5%～91.7%</strong>。'),
+                                  '之後，可交易天數占比回到 87.5%～91.7%</strong>。'
+                                  '<strong>2026-11-28 用乾淨價格重測同一個母體</strong>：'
+                                  '新版熔斷器 A −35.37%／B −14.33%／D −63.39%'
+                                  '（kill OFF 分別 −34.29%／−16.32%／−66.45%），'
+                                  '舊版純計數器仍然是 242／242 天全被擋、報酬 0.00%、0 筆買進'
+                                  '→ <strong>死鎖是舊版實作的性質，熔斷器本身不死鎖</strong>。'),
             },
+        },
+        'breaker_regime_evidence': {
+            'measured_at': '2026-11-28',
+            'engine': '現行引擎（src/ai_ledger.py，kill_switch=counter 熔斷器）',
+            'mother_population_class': 'CLEAN - price only（本機 FinMind 乾淨價格快取）',
+            'rule': ('BROAD-POOL（e240>0 且 e60<0）＋ 每個準則取前 6 檔、每日重挑、等權、'
+                     '300 萬口徑、同一個引擎、同一個基準、同一個曝險配對市場'),
+            'anchor': ('量測機器忠實性：同一支腳本改用資料庫價格跑 2024 熱計數器母體，'
+                       '重現頁面已公布的 −41.91%／−20.88%／−15.32%／−56.49%，'
+                       '以及「舊版 242／242 天全被擋、報酬 0.00%、0 筆買進」'),
+            'regimes': [
+                {
+                    'regime': '2020-01-02..2020-06-30（多頭）',
+                    'sessions': 116, 'market': 0.033488, 'pool_size_median': 275,
+                    'rows': [
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': 'kill OFF', 'net': -0.092851, 'xsp': -0.123299, 'exposure': 0.8417, 'buys': 116, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': '熔斷器（現行）', 'net': -0.101279, 'xsp': -0.130403, 'exposure': 0.7842, 'buys': 111, 'blocked': 10, 'tradable': 0.914, 'windows': 5},
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': '舊版純計數器', 'net': -0.191087, 'xsp': -0.206268, 'exposure': 0.3422, 'buys': 53, 'blocked': 77, 'tradable': 0.336, 'windows': 96},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': 'kill OFF', 'net': 0.129003, 'xsp': 0.099511, 'exposure': 0.7997, 'buys': 173, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': '熔斷器（現行）', 'net': 0.178472, 'xsp': 0.150276, 'exposure': 0.7466, 'buys': 163, 'blocked': 10, 'tradable': 0.914, 'windows': 5},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': '舊版純計數器', 'net': -0.167462, 'xsp': -0.180457, 'exposure': 0.2873, 'buys': 65, 'blocked': 75, 'tradable': 0.353, 'windows': 96},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': 'kill OFF', 'net': -0.371305, 'xsp': -0.399856, 'exposure': 0.7607, 'buys': 375, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': '熔斷器（現行）', 'net': -0.393098, 'xsp': -0.419872, 'exposure': 0.6924, 'buys': 335, 'blocked': 10, 'tradable': 0.914, 'windows': 5},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': '舊版純計數器', 'net': -0.148760, 'xsp': -0.157673, 'exposure': 0.1906, 'buys': 111, 'blocked': 87, 'tradable': 0.25, 'windows': 96},
+                    ],
+                },
+                {
+                    'regime': '2024-01-02..2024-12-31（空頭，控制組）',
+                    'sessions': 242, 'market': 0.110858, 'pool_size_median': 406,
+                    'rows': [
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': 'kill OFF', 'net': -0.342949, 'xsp': -0.437476, 'exposure': 0.8444, 'buys': 246, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': '熔斷器（現行）', 'net': -0.353653, 'xsp': -0.441889, 'exposure': 0.7854, 'buys': 226, 'blocked': 30, 'tradable': 0.876, 'windows': 22},
+                        {'criterion': 'A：240 日報酬 高→低', 'mode': '舊版純計數器', 'net': 0.0, 'xsp': 0.0, 'exposure': 0.0, 'buys': 0, 'blocked': 242, 'tradable': 0.0, 'windows': 461},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': 'kill OFF', 'net': -0.163186, 'xsp': -0.255220, 'exposure': 0.8209, 'buys': 328, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': '熔斷器（現行）', 'net': -0.143346, 'xsp': -0.230213, 'exposure': 0.7726, 'buys': 303, 'blocked': 20, 'tradable': 0.917, 'windows': 21},
+                        {'criterion': 'B：60 日報酬 低→高', 'mode': '舊版純計數器', 'net': 0.0, 'xsp': 0.0, 'exposure': 0.0, 'buys': 0, 'blocked': 242, 'tradable': 0.0, 'windows': 461},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': 'kill OFF', 'net': -0.664506, 'xsp': -0.745773, 'exposure': 0.7206, 'buys': 919, 'blocked': 0, 'tradable': 1.0, 'windows': None},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': '熔斷器（現行）', 'net': -0.633915, 'xsp': -0.704685, 'exposure': 0.6242, 'buys': 794, 'blocked': 31, 'tradable': 0.872, 'windows': 21},
+                        {'criterion': 'D：240÷|60| 高→低', 'mode': '舊版純計數器', 'net': 0.0, 'xsp': 0.0, 'exposure': 0.0, 'buys': 0, 'blocked': 242, 'tradable': 0.0, 'windows': 461},
+                    ],
+                },
+            ],
+            'db_2020h1': ('同一段 2020 上半年若改用資料庫價格：BROAD-POOL 的中位規模是 0'
+                          '（240 日報酬在該母體 100% 缺值 → 池全空、規則退化成 0 筆交易）'
+                          '→ 那個 regime 在資料庫母體上根本量不出來，'
+                          '「H3 池 116 天全無訊號」是資料缺陷的後果，不是 2020 年的事實'),
+            'note': ('熔斷器相對 kill OFF 的影響在兩個 regime 裡都在 ±5pp 以內，'
+                     '而且方向隨 regime 與準則改變：2024 空頭 A −1.07pp／B +1.98pp／D +3.06pp；'
+                     '2020 多頭 A −0.84pp／B +4.95pp／D −2.18pp'),
+            'caveat': ('這是 2026-11-28 的一次獨立量測（2 個 regime × 3 個價格準則 × 3 種 switch 設定），'
+                       '不是每次建頁重算。市值準則在乾淨快取上量不到（沒有 point-in-time 股數），'
+                       '所以不列；頁面上其他與市值相關的歷史數字同樣只能當線索。'),
         },
         'execution_grid': {
             'rows': grid_rows,
@@ -2731,12 +2788,40 @@ def render_html(payload: dict) -> str:
             '那是帳戶被凍結成空倉後的 0 曝險結果；'
             '舊版純計數器在 2024 熱計數器情境就是這樣：242／242 天全被擋、報酬 0.00%、0 筆買進。'
             '<strong>新版熔斷器把那個空帳戶變成會重新進場的帳戶，數字因此變難看</strong>'
-            '（2024 熱計數器實測：新版四個準則 −41.91%／−20.88%／−15.32%／−56.49%，'
+            '（2024 熱計數器實測，<strong>資料庫母體</strong>：新版四個準則 −41.91%／−20.88%／−15.32%／−56.49%，'
             '買進 209～800 筆、曝險 63.5%～80.1%、可交易天數占比 87.5%～91.7%）——'
             '<strong>但那才是真實的策略結果</strong>。'
             '<strong>它的真實定位是「小幅風險降低器」，不是「救命保護」</strong>：'
             '同一段母體上，熔斷器相對 kill OFF 的增益只有 <strong>+3.1／+0.03／+2.8／+5.3pp</strong>'
-            '（四個準則）——<strong>它不能救一個沒有 edge 的策略，只能少賺一點點虧損</strong>。')
+            '（四個準則）——<strong>它不能救一個沒有 edge 的策略，只能少賺一點點虧損</strong>。'
+            '<strong>但那四個數字建在有整年凍結假價的資料庫母體上</strong>：'
+            '2026-11-28 用乾淨價格重測同一個 2024 母體，熔斷器相對 kill OFF 變成 '
+            '<strong>−1.07／+1.98／+3.06pp</strong>（A／B／D；市值準則在乾淨快取上量不到，'
+            '因為沒有 point-in-time 股數）——<strong>連「增益的正負號」都會變</strong>，'
+            '所以任何歷史母體上的熔斷器數字都必須標明它建在哪一種資料上。')
+
+    # ---- D057: the breaker measured on two regimes with clean prices
+    breaker_ev = payload.get('breaker_regime_evidence') or {}
+    breaker_rows = ''
+    for reg in breaker_ev.get('regimes') or []:
+        for row in reg.get('rows') or []:
+            windows = row.get('windows')
+            breaker_rows += (
+                f'<tr><th class="rowhead">{html.escape(str(row.get("criterion") or ""))}</th>'
+                f'<td>{html.escape(str(reg.get("regime") or ""))}</td>'
+                f'<td>{html.escape(str(row.get("mode") or ""))}</td>'
+                f'<td class="num {_dir(row.get("net"))}">{_pct(row.get("net"))}</td>'
+                f'<td class="num {_dir(row.get("xsp"))}">{_pp(row.get("xsp"))}</td>'
+                f'<td class="num">{_pct(row.get("exposure"), 1)}</td>'
+                f'<td class="num">{row.get("buys", 0)}</td>'
+                f'<td class="num">{row.get("blocked", 0)}</td>'
+                f'<td class="num">{_pct(row.get("tradable"), 1)}</td>'
+                f'<td class="num">{"—" if windows is None else windows}</td></tr>')
+    breaker_ev_note = html.escape(str(breaker_ev.get('rule') or ''))
+    breaker_ev_anchor = html.escape(str(breaker_ev.get('anchor') or ''))
+    breaker_ev_db = html.escape(str(breaker_ev.get('db_2020h1') or ''))
+    breaker_ev_finding = html.escape(str(breaker_ev.get('note') or ''))
+    breaker_ev_caveat = html.escape(str(breaker_ev.get('caveat') or ''))
 
     # ---- the 32 execution combinations
     grid = payload.get('execution_grid') or {}
@@ -2960,13 +3045,36 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
   「停止進場」，量不到任何東西。影子帳是另一回事：它是研究軌，計數器從 live_start 重新起算。</p>
   <p class="caveat">⚠️ <strong>kill switch 不是免費午餐：它賭的是「策略自己會變差」，不是「市場會變差」。</strong>
   {kill_cost_caveat}</p>
-  <p class="caveat">⚠️ <strong>同一套機制在多頭 regime 裡是負面的</strong>：舊版純計數器在
-  <strong>2020 上半年的多頭母體</strong>（重建母體，116 個交易日）把同一條規則從
-  <strong>+30.69% 變成 −9.10%</strong>——20 個交易日的滾動視窗判定不達線，116 天裡擋掉 94 天。
-  <strong>那組數字是 2026-11-26 之前的舊版實測；新版熔斷器還沒在這個母體上重測</strong>
-  （2020–2026 的重建仍在跑，跑完補）。<strong>在多頭 regime 裡它是負面的</strong>這件事本身
-  不會因為換成熔斷器而消失——要採用它，就必須把它的歷史行為（含這個反例）一起揭露，
-  不能只報空頭段那個好看的數字。</p>
+  <p class="caveat">⚠️ <strong>舊版純計數器在多頭 regime 裡是災難，但現行熔斷器不是</strong>：
+  2026-11-26 之前的舊版實測（2020 上半年、116 個交易日、重建母體）把同一條規則從
+  <strong>+30.69% 變成 −9.10%</strong>——那個舊版每個交易日都判定一次滾動視窗，116 天裡擋掉 94 天。
+  <strong>那組數字有兩個必須標明的限制</strong>：(1) 純計數器已在 2026-11-26 換成熔斷器，
+  純計數器會死鎖（空帳戶報酬恆為 0 → 視窗永不達線 → 永久停止交易）；
+  (2) 那個母體建在有缺陷的資料上（2020 年的 240 日報酬在資料庫裡 100% 缺值 → H3 池全空），
+  且含 2020–2025 的整年凍結假價。
+  <strong>2026-11-28 的乾淨重測</strong>（本機乾淨價格快取、BROAD-POOL 母體、CLEAN - price only、
+  2020-01-02～06-30 共 116 個交易日、同一個引擎、同一個基準、300 萬口徑）：
+  kill OFF → 現行熔斷器 ＝ A <strong>−9.29% → −10.13%</strong>、B <strong>+12.90% → +17.85%</strong>、
+  D <strong>−37.13% → −39.31%</strong>；熔斷器只擋下 <strong>10 個交易日</strong>（可交易 91.4%），
+  舊版純計數器在同一個母體上擋 <strong>75～87 天</strong>（可交易 25～35%）、
+  把 B 從 +12.90% 打成 −16.75%。
+  → <strong>「多頭 regime 會被這個機制打死」是舊版實作的性質，不是現行熔斷器的性質</strong>；
+  現行熔斷器在那裡的效果是 ±5pp 以內的小幅風險降低。
+  <strong>但這不代表它有 edge</strong>——它只是少做一點，不是多賺。
+  兩個 regime 的完整數字在下一張表。</p>
+  <h3>熔斷器在兩個 regime 的實測（2026-11-28，乾淨價格）</h3>
+  <p class="muted">{breaker_ev_note}。母體分類：{html.escape(str(breaker_ev.get('mother_population_class') or ''))}；
+  量測日 {html.escape(str(breaker_ev.get('measured_at') or ''))}。
+  <strong>忠實性 anchor</strong>：{breaker_ev_anchor}。
+  <strong>資料庫母體的樣子</strong>：{breaker_ev_db}。
+  <strong>發現</strong>：{breaker_ev_finding}。</p>
+  <table>
+    <thead><tr><th class="rowhead">準則</th><th>regime</th><th>kill switch</th>
+    <th>淨報酬</th><th>vs 曝險配對市場</th><th>平均曝險</th><th>買進</th>
+    <th>停止進場天數</th><th>可交易天數占比</th><th>判定視窗</th></tr></thead>
+    <tbody>{breaker_rows}</tbody>
+  </table>
+  <p class="caveat">⚠️ {breaker_ev_caveat}</p>
   <h3>對照：若這個保護從記錄第一天就在運作（同一段母體、同一個基準、300 萬口徑）</h3>
   <table>
     <thead><tr><th class="rowhead">條款</th><th>進場池</th><th>kill switch</th>
