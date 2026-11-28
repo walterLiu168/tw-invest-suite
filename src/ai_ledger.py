@@ -2620,7 +2620,14 @@ def render_html(payload: dict) -> str:
         '資料庫 2026-09-01 那一列本身是乾淨的（1,930 檔中只有 106 檔的 09-01 收盤價與 09-04 相同，'
         '那是價格沒動的巧合）。'
         '<strong>這一頁的數字已經是修正後的版本</strong>（帳本每晚重算）；'
-        '2026-11-27 那一次發布的版本含著那一筆錯位成交。</td></tr>'
+        '2026-11-27 那一次發布的版本含著那一筆錯位成交。'
+        '<strong>但 live 歷史檔沒有跟著改</strong>：'
+        '<code>public/data/ai-ledger-history/</code> 底下 11-25／11-26／11-27 三個檔案'
+        '寫的是<strong>修正前</strong>的權益（那一筆錯位成交還算在裡面）。'
+        '它們<strong>沒有被重寫</strong>——live 記錄的規則是「一場的紀錄永不重寫」，'
+        '要改寫已發布的前瞻紀錄是<strong>你的決定</strong>，不是程式自動做的事；'
+        '這一頁與 <code>public/data/ai-ledger.json</code> 已經是修正後的數字，'
+        '要看修正後的 live 權益請以這一頁為準。</td></tr>'
         '</tbody></table></section>')
 
     live_block = ''
