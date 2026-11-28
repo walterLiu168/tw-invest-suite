@@ -303,6 +303,28 @@ run(["git", "push", "origin", "HEAD:gh-pages"], root)
 
 ## 5. 環境面預檢（DB／套件／磁碟／排程）
 
+### 5.1 排程層級的前提：今晚沒有任何東西會擋住排程
+
+排程本身是有條件的——trigger 類型、TaskSettings、Principal 任何一項都可能讓它**靜默不啟動**。所以逐個查了：
+
+| 排程 | trigger | 時間上限 | 其他設定 | 對今晚的判定 |
+| --- | --- | --- | --- | --- |
+| `daily-report` | `TaskDailyTrigger`，`DaysInterval=1` | **PT4H** | `WakeToRun=True`、`DisallowStartIfOnBatteries=False`、`StopIfGoingOnBatteries=False`、`RunOnlyIfNetworkAvailable=False`、`StartWhenAvailable=True`、`MultipleInstances=IgnoreNew` | **週六一定會跑**（沒有「只在工作日」的條件） |
+| `publish` | `DailyTrigger` 22:50 | **PT2H40M** | 同上 | 22:50 + 160 分 = **01:30** 的 Task 上限，比腳本的 `WaitMinutes=130`（→01:00）**晚 30 分鐘** → 腳本會先放棄，不會被 Task Scheduler 殺掉 |
+| `postflight` | `DailyTrigger` 00:05 | PT10M | 同上 | 昨晚 00:05:05 → 00:05:14，9 秒；10 分鐘夠 |
+| `certification-catchup` | `TimeTrigger` 每 `PT1H` | PT3H | **`DisallowStartIfOnBatteries=True`** | 昨晚 20:00 那次 rc=0 → 機器插電 → **23:00 那次會啟動**（也就是第二場 nightly 會啟動） |
+| `sync-legacy` | `DailyTrigger` 23:30 | PT15M | 同上 | 昨晚 23:30:30 → 23:32:33 = 2 分鐘；今晚多一個 `refresh_chip_signals`（實測 3.31 秒）→ 15 分鐘夠 |
+| `company-refresh` | `DailyTrigger` 23:25 | PT15M | 同上 | 昨晚 23:25:25 → 23:25:51 = 26 秒 |
+
+**兩個值得記的對齊關係**：
+
+1. **`daily-report` 的 PT4H = 240 分鐘，而 stage 預算 235 + preflight/certification 5 = 240，正好貼齊、零餘量。** 昨晚那場用掉 88.8 分鐘、週六那場（11-21）只花 37 分鐘 → 今晚離上限很遠，但這說明那個 235 是**有意**對齊排程上限的。
+2. **`publish` 的 Task 上限（01:30）比腳本 deadline（01:00）晚 30 分鐘**，順序是對的：腳本自己放棄，而不是被 Task Scheduler 砍掉。
+
+**`Principal.LogonType=S4U`** 是排程跑不起來 DB 的根因：S4U 不繼承互動式 session 的環境變數 → `TW_DB_PASSWORD` 拿不到 → 這正是別人給 `db_client.py` 加 HKCU 密碼後備的原因。而我今天唯讀實測 `import db_client; connect()` **成功**（`daily_data2_full` 3,713,266 列），等於證明那個改動確實生效、且今晚的 nightly 是 S4U 跑的。
+
+### 5.2 其他
+
 | 項目 | 實測結果 | 判定 |
 | --- | --- | --- |
 | DB 連線（`import db_client; connect()`） | OK，`daily_data2_full` 3,713,266 列 | 通過 |
