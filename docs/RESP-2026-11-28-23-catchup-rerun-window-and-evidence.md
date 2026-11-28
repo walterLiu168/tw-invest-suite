@@ -153,6 +153,54 @@ valuation 的預算是 55 分鐘，而它在 02:00:07 結束 → **它大約 01:
 
 **而且有一個更安全的分支**：如果今晚 nightly 22:58 還沒結束，`owner_running()` 就是 True → catchup 直接讓路（`NIGHTLY_ALREADY_RUNNING`）→ **不會重跑**。
 
+### 4.1 就算時間對上了，publish 也推不出壞的頁面
+
+萬一第二場在 publish 執行期間真的動到 `public/`，`publish_ghpages.py` 有一道閘門會擋住：
+
+```python
+def verify_staged(root, manifest):
+    for artifact in manifest["artifacts"]:
+        relative = Path(artifact["gh_path"])
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root.resolve()):
+            raise ValueError("artifact path outside release")
+        if ps.sha256(target) != artifact["sha256"]:
+            raise ValueError(f"staged SHA mismatch: {relative}")
+```
+
+它在 `git commit` 之後、`git push` 之前執行（`:137`）。每個 artifact 的 SHA 都必須跟認證時記錄的值逐位相符，否則 **publish 直接失敗**。
+
+**所以最壞情況是「發布失敗」，不是「線上變成混合狀態的頁面」。** 這個差別很重要：前者 23:53 的驗收會誠實回報未通過，後者會讓一個壞掉的頁面看起來像成功的發布。
+
+### 4.2 今晚唯一真正生效的 timeout 縮短，也是安全的
+
+`run_daily.ps1` 被別人改過兩處，**只有兩處**在週六會生效：
+
+| 項目 | 舊 | 新 | 昨晚實際耗時 | 餘量 |
+| --- | --- | --- | --- | --- |
+| stage 2 `render` | 60 分鐘 | **55 分鐘** | **26.3 分鐘** | 28.7 分鐘 |
+| stage 5 `margin_scan` | 20 分鐘 | **10 分鐘** | **0.8 分鐘** | 9.2 分鐘 |
+
+（其餘改動——新增 `stock_features` stage、`market_screen --force`、把 `stock_features` 加進 break 清單——全在被跳過的 stage 1 區塊裡，週六不執行。）
+
+昨晚各 stage 的實際耗時（由 stage log 的 `.exit` 檔時間戳算出的**相鄰間隔**）：
+
+```
+valuation          21:51:20
+finmind_maint      22:02:34  (+11.2 min)
+stock_features     22:15:50  (+13.3 min)
+market_screen      22:18:02  (+ 2.2 min)
+finalize_inputs    22:18:56  (+ 0.9 min)
+render             22:45:16  (+26.3 min)
+patterns           22:51:57  (+ 6.7 min)
+patterns_html      22:51:58  (+ 0.0 min)
+margin_scan        22:52:47  (+ 0.8 min)
+watchlist          22:57:14  (+ 4.4 min)
+all_reports        22:57:50  (+ 0.6 min)
+```
+
+render 昨天只用了新預算的 **48%**。縮短 timeout 對整體 235 分鐘上限是保護，不是收緊。
+
 **唯一要做的是觀察**，確認兩件事：
 
 1. 第二場確實啟動了（`stage_logs\` 出現第二個 nightly_id）；
