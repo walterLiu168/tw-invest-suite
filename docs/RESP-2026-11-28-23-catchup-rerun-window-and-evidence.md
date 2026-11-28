@@ -173,7 +173,6 @@ def verify_staged(root, manifest):
 **所以最壞情況是「發布失敗」，不是「線上變成混合狀態的頁面」。** 這個差別很重要：前者 23:53 的驗收會誠實回報未通過，後者會讓一個壞掉的頁面看起來像成功的發布。
 
 ### 4.2 今晚唯一真正生效的 timeout 縮短，也是安全的
-
 `run_daily.ps1` 被別人改過兩處，**只有兩處**在週六會生效：
 
 | 項目 | 舊 | 新 | 昨晚實際耗時 | 餘量 |
@@ -200,6 +199,48 @@ all_reports        22:57:50  (+ 0.6 min)
 ```
 
 render 昨天只用了新預算的 **48%**。縮短 timeout 對整體 235 分鐘上限是保護，不是收緊。
+
+### 4.3 復原路徑本身，以及它的時間估計原本是錯的
+
+`_tonight_retry.py --run` 是今晚 nightly 失敗時的唯一路徑。之前只驗過它的 `--check` 診斷模式，
+這次把 `--run` 的實作逐行讀完。它是安全的：
+
+| 行為 | 判定 |
+| --- | --- |
+| 已認證時 | 什麼都不做、return 0（**冪等**） |
+| `owner_alive` 時 | **拒絕啟動第二個 nightly**，return 2 |
+| 兩段式 | 先週六快路徑（無 `-Force`），失敗才退回 `-Force` |
+| 認證失敗 | **不發布**，return 原始 exit code |
+| 認證成功 | 才跑 `publish_verified_sites.ps1`，然後再診斷一次 |
+
+**發布路徑是完整的**（原本擔心它只發布了一半）：
+
+```powershell
+# publish_verified_sites.ps1
+& powershell.exe ... -File (Join-Path $runtime 'publish_ghpages_daily.ps1')   # 推 gh-pages
+& C:\Python314\python.exe -X utf8 (Join-Path $PSScriptRoot 'sync_groove_release.py')
+& C:\Python314\python.exe -X utf8 '...\src\chip_push.py'
+```
+
+**但時間估計原本是錯的。** runbook 寫「22:20 開跑 → 約 23:00 完成 → 隨後自己發布 → 約 23:10 完成」。
+不對：`publish_ghpages_daily.ps1` 會**先等 `company-refresh`(23:25) 與 `sync-legacy`(23:30)
+兩個生產者「今天有跑過」**才發布。
+
+所以正確的時間線是：
+
+| 事件 | 時點 |
+| --- | --- |
+| 復原器的 nightly（週六快路徑） | 22:20 → **約 23:00 認證完成** |
+| 復原器的 publish（等兩個生產者） | 23:00 → **23:30～23:45 發布** |
+| `WaitMinutes=130` 的 deadline | 22:20 + 130 分 = **00:30**，夠用 |
+
+**連帶修正**：驗收時點從「23:35」改成「**23:45 之後**」。23:35 填報告可能太早——
+填寫器雖然會等線上追平（最多 200 秒），但若發布本身還沒完成，填出來的就是「未通過」。
+
+**復原情境下 23:00 的 catchup 也會重跑**（marker 已是今晚的、publication 還是昨晚的）。
+它啟動的 `-Force` nightly 約 01:00 才會改寫 `public/`，而復原器的發布在 23:30～23:45 就完成 → **不干擾**。
+唯一可能的交疊是復原器 nightly 22:57 結束到 catchup 23:00 啟動之間的 3 分鐘空檔；
+依先例（11-26 深夜那場）下載階段佔 2 小時，交疊不會發生。
 
 **唯一要做的是觀察**，確認兩件事：
 
