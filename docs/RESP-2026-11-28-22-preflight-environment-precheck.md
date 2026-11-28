@@ -108,7 +108,7 @@ bind_inputs → render → patterns → patterns_html → margin_scan(選用) �
 | `scripts/sync_legacy_tables.py` | **是**（但 23:30 由 sync-legacy 排程跑） | 獨立排程 | 見 §3.2 |
 | `scripts/db_client.py` | **是** | 每個 stage 都 import | 見 §3.1 |
 | `scripts/postflight_daily.py` | **是**（00:05 postflight） | 獨立排程 | 見 §3.3 |
-| `scripts/market_report.py`、`market_report_html.py` | **可能**（render 階段） | 需看呼叫關係 | 見 §3.4 |
+| `scripts/market_report.py`、`market_report_html.py` | **否** | 只被 `market_screen_runner.py`／`run_market_screen.py` import，而它們屬於被跳過的 stage 1；`render_only.py` 不 import 它們 | 不影響今晚 |
 | `scripts/run_daily.ps1`、`nightly_health_daily.ps1` | **是** | 主流程 | 見 §3.5 |
 
 ### 3.1 `scripts/db_client.py`（+159 行）：附加式，唯一行為變更向後相容
@@ -146,9 +146,83 @@ DB OK
 
 → `import db_client; connect()` 這條 nightly 最先走的路徑**已用實際程式碼跑通**，不是推測。
 
-### 3.2 `scripts/sync_legacy_tables.py`（+1 行）
+### 3.2 `scripts/sync_legacy_tables.py`（+1 行）：今晚會寫入 DB，但阻擋不了發布
 
-23:30 由 `tw-invest-suite-sync-legacy` 排程執行，與 nightly 無關；且它是**發布前必須完成的生產者**之一（publish 會等它）。1 行改動不影響 nightly。
+23:30 由 `tw-invest-suite-sync-legacy` 排程執行，與 nightly 無關。但這一行不是雜訊：
+
+```diff
+             sync_one(cur, target, 'chipscore_daily', SQL_CHIPSCORE_DAILY)
++            db.refresh_chip_signals(cur, str(target))
+```
+
+`refresh_chip_signals()` 是 `db_client.py` 新增的函式。**它做寫入**：
+
+```python
+cur.executemany("UPDATE chipscore_daily SET VolumeBurst=%s, KD_GoldenCross=%s "
+                "WHERE Date=%s AND Ticker=%s", values)
+```
+
+三個問題因此成立，逐個查清：
+
+**（一）它會不會擋住發布？** 不會。`publish_ghpages_daily.ps1:35-42` 只看生產者**今天有沒有跑過**，不看 rc：
+
+```powershell
+if ($producerInfo -and $producerInfo.LastRunTime.Date -eq (Get-Date).Date) {
+    $producerDone = $true; break
+}
+...
+if (-not $producerDone) { Write-Warning "$producer did not run today; the postflight may fail" }
+```
+
+即使 rc=1，也只是一行 warning，發布照走。
+
+**（二）它會不會讓 dashboard 變 CRITICAL？** 不會。`build_dashboard.py:14` 的 TASKS 雖然含 `sync-legacy`，但只有 `daily-report`／`market-screen` 的 rc≠0 是 CRITICAL，其餘是 WARNING。CRITICAL 才會讓 postflight 的 `overall_pass=False`、收據變 failed。
+
+**（三）它炸掉的話，回滾範圍有多大？** 比看起來大。`conn.commit()` 在第 184 行，**在** `refresh_chip_signals()` **之後**：
+
+```python
+try:
+    sync_one(cur, target, 'chipscore_daily', SQL_CHIPSCORE_DAILY)
+    db.refresh_chip_signals(cur, str(target))
+except Exception as e:
+    log.error(f'chipscore_daily sync failed: {e}')
+    return 1          # ← 還沒 commit，四張表的同步會一起回滾
+...
+verify_cohort(cur, target, n_full)
+conn.commit()
+```
+
+所以如果 `refresh_chip_signals` 拋例外，`daily_data`／`daily_data2`／`chip_daily`／`chipscore_daily` **四張表都不會被同步**。
+
+**唯讀預演（`_rehearse_sync_legacy.py`，只跑 SELECT，不寫任何東西）**：
+
+```
+column VolumeBurst      type=tinyint    null=YES default=0
+column KD_GoldenCross   type=tinyint    null=YES default=0
+chipscore_daily rows on 2026-11-27 : 1963
+  rows already carrying a signal : 1963
+screen_signal_features(2026-11-27)
+  elapsed      : 3.31 s
+  tickers      : 1966
+  VolumeBurst not-None : 1963  (==1: 65)
+  KD_GoldenCross not-None: 1861  (==1: 206)
+```
+
+三個結論：
+
+1. **唯讀部分今晚不會炸**：3.31 秒完成，回 1,966 檔。
+2. **寫入不會因型別不符而炸**：目標欄位是 `tinyint`，寫入的是 0/1。
+3. **它會改變 `chipscore_daily` 的訊號值**：11-27 的 1,963 列目前帶的值是**預設 0**（`default=0` 且 sync 的 INSERT 沒帶這兩個欄位），不是真實訊號。真正算出來是 VolumeBurst=1 有 65 檔、KD_GoldenCross=1 有 206 檔。
+
+**對今晚三個時點的影響**：
+
+| 時點 | 影響 | 理由 |
+| --- | --- | --- |
+| nightly（21:30～約 22:58） | **無** | 這次寫入在 23:30，頁面早就產生了 |
+| publish（23:30～23:45） | **無** | publish 只等「有跑過」，不看 rc |
+| postflight（00:05） | **無** | 它檢查 market_screen run_id／company_null／industry_count，都不讀這兩個欄位 |
+
+**對明天的影響（要記著）**：這次寫入會讓 `chipscore_daily` 的訊號值變真，`market_report` 的「資料缺項：量能訊號／KD 訊號（不計入該因子）」標籤會消失、數字會變。**明天的頁面數字會跟今晚不同——那不是回歸，是資料變真了。**
 
 ### 3.3 `scripts/postflight_daily.py`（+15 行）：放寬判定，今晚風險下降
 
@@ -176,11 +250,28 @@ DB OK
 
 這正好對應 D079 記錄過的「認證成功的 task 若 rc 仍為 1 會自我封鎖」的解法方向。**對今晚是好事**。
 
-### 3.4 `scripts/market_report.py`（+11/-…）與 `market_report_html.py`（+35/-…）
+### 3.4 `scripts/market_report.py`（+11 行）與 `market_report_html.py`（+35 行）：週六今晚不會被執行
 
-這兩個產生的是 market report 頁面，**不是** `ai-ledger.html`。今晚 `ai-ledger.html` 由 `src/all_reports.py` → `src/ai_ledger.py` 產生，而這兩個檔案**在 `REPO_SOURCE_FILES` 裡、且 drift check 確認未被修改**。
+先前的判讀是「可能（render 階段）」，這是**不精確的**。實際把 import 關係查完：
 
-對今晚的 ai-ledger 頁面沒有影響；對 market report 頁面有影響，但那不是今晚要翻轉的交付物。
+```
+scripts/market_screen_runner.py:86   import market_report as mr
+scripts/market_screen_runner.py:87   import market_report_html as mrh
+scripts/run_market_screen.py:18      import market_report as mr
+scripts/run_market_screen.py:19      import market_report_html as mrh
+```
+
+兩個檔案**只**被 market_screen 相關的入口 import。`render_only.py`（stage 2）**不** import 它們。而 market_screen 屬於 stage 1 → **週六被跳過 → 今晚不會被執行**。
+
+（`tests/test_market_screen_runner.py` 與 `tests/test_p0_correctness.py` 有 import，但那是單元測試，nightly 不跑單元測試。）
+
+改動內容本身是**品質改進**，而且方向與 D069～D079 一致（把口徑寫清楚、把缺項揭露出來）：
+
+- 把「240d」改成「**240 曆日價格報酬**」，避免被誤讀成交易日報酬；
+- 新增「資料缺項：量能訊號／KD 訊號／新聞情緒（不計入該因子）」標籤，資料缺就揭露，不假裝有；
+- 免責聲明加一行：「60/120/240/500 日為日曆日回溯的原始收盤價格報酬，未含股息、除權息調整或市場基準扣除」。
+
+**順帶提醒**：§3.2 的 `refresh_chip_signals` 會讓 `VolumeBurst`／`KD_GoldenCross` 變成真實值，於是這兩個檔案裡的「資料缺項」標籤在**明天**就會消失、數字會變。這是資料變真，不是回歸。
 
 ### 3.5 `scripts/run_daily.ps1`（+25 行）
 
