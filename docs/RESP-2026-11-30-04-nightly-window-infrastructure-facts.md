@@ -1,4 +1,16 @@
-# D079｜今晚發布窗口的三個基礎設施事實：時鐘偏移、MySQL 中途停掉、catchup guard 卡死
+# D080｜今晚發布窗口的三個基礎設施事實：時鐘偏移、MySQL 中途停掉、catchup guard 卡死
+
+> **本檔的 tag 是 D080，不是 D079。** 寫這一檔時我先用過 D079，事後盤點才發現那是別人已經佔用的序號（`RESP-2026-11-28-20` 的標題就是「D079 的前置量測」）。我已改成 D080（未使用過），但**更重要的結論是這整套 D 序號本來就有歧義**，實測盤點如下：
+>
+> | 序號 | 出現次數 | 檔案 |
+> |---|---|---|
+> | D076 | 2 | `RESP-2026-11-28-18`、`RESP-2026-11-30-02` |
+> | D077 | 3 | `RESP-2026-11-28-17`、`RESP-2026-11-28-19`、`RESP-2026-11-30-03` |
+> | D078 | 2 | `RESP-2026-11-28-19`（D077／D078）、`RESP-2026-11-30-03` |
+> | D079 | 1（已被佔） | `RESP-2026-11-28-20`（以「D079 的前置量測」為標題） |
+>
+> 而 `docs/decision-log.md` 的序號只走到 **D060**，D061～D079 是 RESP 系列的**文件 tag**，兩套命名空間共用同一個 D 前綴 → 「D076 說的是哪一份」無法從序號判斷。
+> **本檔的權威識別是檔名**，不是 D tag。全域統一（改用 `RESP Dxxx` 形式，或把 11-30 這批改成 D080 起）由決策紀錄的下一條處理，本檔不越權改別人的檔案。
 
 ## 0. 一句話
 
@@ -16,6 +28,7 @@
 2. **MySQL 的 `NOW()` = 2026-11-30 20:21:24**，與系統時間一致 → 不是只有 shell 在跑偏。
 3. `mysqld.exe` 的 `CreationDate` = **2026-11-30 20:18:39** → 這就是 Walter 按 UAC 重啟 MySQL80 的那一次（上一輪記成 21:33，同一個偏移）。
 4. runtime `_debug` 檔案 mtime 全部落在正確時鐘上：`news_refresh_status.json` 20:07:33、`certification_catchup_guard.log` 19:00:55、`market_screen_20261130_182001.log` 18:37:07、`chip_telegram_result.json` 16:54:41、`daily_status.json` updated 16:44:55。
+5. （協調者另行提供）三個**外部**時間來源在同一秒一致：`groovelab.dev`、`walterliu168.github.io/tw-invest-suite`、`api.github.com` 的 HTTP `Date:` 標頭都是 `Mon, 30 Nov 2026 12:32:56 GMT`，與 `Get-Date` 的 20:32:56（+08:00）與 MySQL 的 `NOW()` 對得上。→ 校正後的系統時間有三個外部時鐘背書，不只是本機自洽。
 
 ### 沒有 NTP 在糾正
 
@@ -149,6 +162,8 @@ if marker.get("execution_date") != execution_day.isoformat():
 9. **22:50 publisher 的 130 分鐘 deadline 與 nightly 的 stage 預算不相容**：協調者把 `run_daily.ps1` 的 stage 預算總上限從 230 分調到 235 分（新增 required 的 `stock_features` stage），nightly 排程自己的 `ExecutionTimeLimit` 是 `PT4H`＝240 分 → 最壞 21:30 + 235 = 01:25，而 publisher 的 deadline 是 01:00。今晚下午那輪只花 43 分鐘（16:02→16:44），實際上應該有餘裕，但這是「發布成功與否」唯一真正的時間變因。
 10. **本機時間沒有 NTP**（`w32tm` = `0x80070426`）→ 偏移不會被自動糾正，只能靠人察覺。建議之後把時間服務啟用或加一個「時鐘與排程 NextRunTime 不一致」的檢查。
 11. **沒有任何排程負責啟動 MySQL**：服務是 `Automatic`，但本次是「停在 Automatic 卻沒有自己起來」；`sc qfailure MySQL80` 沒有 recovery 設定；服務以 `NT AUTHORITY\NetworkService` 執行（非本機 SYSTEM）。本次靠 UAC 手動拉起。
+12. **00:05 postflight 的任務檢查把八個排程的 rc 全部寫死成 pass**：`postflight_daily.py` 的 HEAD 既有行為就是 `checks["tasks"] = {"pass": True, ...}`，且把 `tw-invest-suite-publish` 從 details 裡過濾掉（`postflight_daily.py:370-371`，**已提交，不是今晚的改動**）。→ 市場篩選／公司資料／yfinance／sync-legacy 就算失敗也只會落到 `warnings`，發布照樣綠。publish 排除在 00:05 裁決之外是合理的（00:05 的 publish rc 指的是昨天那場，真正的證據是 `publication_result.json`），但連帶讓另外七個排程也失去否決權。**協調者已提出這個修正方向（保留 publish 的例外、讓其他排程的 rc 仍能判紅），未實作。**
+13. **cron 注入到忙碌的 session 不可靠**：協調者的 23:20 排程連續 7 次失敗（`CRON_DELIVERY_RETRY_EXHAUSTED`），因為每一次都撞上該 session 正在跑工具。→ 今晚的 00:05 postflight 驗收改用背景任務（背景完成通知可靠）。這也是為什麼「有排程」不等於「有驗收」。
 
 ## 8. 本輪的 commit（本地 repo，未 push）
 
