@@ -1,19 +1,20 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-11-30T09:09:09
+**Generated**: 2026-11-30T12:58:20
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-11-27
 **DB picks**: 24 active; run_id=133
 **OHLCV coverage**: 1963 rows ／ 1963 tickers
-**Nightly**: cc5d0a61706c45dcbb76ed33ff46db9b
+**Nightly**: 970d846b979a4e19b4514827ff7871ec
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-11-27
-**Verified at**: 2026-11-30T09:08:48.028558
-**Published commit**: 6bf0081b2e8e67acfc042d602540845cca47109b
+**Verified at**: 2026-11-30T12:57:57.369469
+**Published commit**: 08e7a02020e59eeea44413897a4c02d3260ec5ef
 
 ## Action items
 - 🟡 46 個股資料不完整，頁面已標示；fresh=1928 ／ rendered=1974
-- 🟡 tw-invest-suite-publish: rc=1；該次執行已被 cc5d0a61 的成功認證取代（認證開始於 2026-11-29T23:30:06）
+- 🟡 9 個 watchlist ticker 補充資料不完整；各卡片列出失敗來源
+- 🟡 tw-invest-suite-publish: rc=1；該次執行已被 970d846b 的成功認證取代（認證開始於 2026-11-30T12:07:34）
 
 ## Cron results
 | Task | State | LastRun | RC |
