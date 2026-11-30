@@ -18,18 +18,51 @@ function Log([string]$Message) {
     Add-Content -LiteralPath $log -Value $line -Encoding UTF8
     Write-Host $line
 }
+function Invoke-BoundedChild([string]$FilePath, [string]$ArgumentString, [int]$TimeoutSeconds, [string]$Tag) {
+    # Run a short child process with a hard deadline and a tree kill.  A child
+    # that never returns must not be able to freeze this hourly guard.
+    $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+    $stdout = Join-Path $debug "${Tag}_$stamp.stdout.log"
+    $stderr = Join-Path $debug "${Tag}_$stamp.stderr.log"
+    $proc = Start-Process -FilePath $FilePath `
+        -ArgumentList $ArgumentString `
+        -WorkingDirectory $runtime `
+        -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    # Cache the handle before the child exits: without it .ExitCode comes back
+    # empty, and an empty exit code compares equal to 0.
+    $null = $proc.Handle
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        & taskkill.exe /PID $proc.Id /T /F | Out-Null
+        return @{ exit = $null; timedOut = $true; stdout = $stdout; stderr = $stderr }
+    }
+    $proc.WaitForExit()
+    return @{ exit = $proc.ExitCode; timedOut = $false; stdout = $stdout; stderr = $stderr }
+}
 function Test-Delivery([string]$TargetDate) {
     & C:\Python314\python.exe -c "import sys; from daily_chain_audit import resolve_config, artifact_snapshot, ai_snapshot; c=resolve_config(); t=sys.argv[1]; sys.exit(0 if not artifact_snapshot(c,t)['findings'] and not ai_snapshot(c,t)['findings'] else 1)" $TargetDate
     return ($LASTEXITCODE -eq 0)
 }
 
 # Respect a healthy active nightly before inspecting mutable release files.
-& C:\Python314\python.exe -c "import sys; from daily_certification_catchup import owner_running; sys.exit(2 if owner_running() else 0)"
-if ($LASTEXITCODE -eq 2) {
+# This call is bounded too: on 2026-11-30 19:00 an hourly instance stayed in
+# Running state for 80 minutes with no child process left, and because the
+# task uses MultipleInstances=IgnoreNew every later catch-up was skipped.
+$ownerCheck = Invoke-BoundedChild 'C:\Python314\python.exe' `
+    '-c "import sys; from daily_certification_catchup import owner_running; sys.exit(2 if owner_running() else 0)"' `
+    120 'owner_check'
+if ($ownerCheck.timedOut) {
+    Log 'owner check timed out after 120 s; assuming a nightly is running and retrying next hour'
+    exit 0
+}
+if ($ownerCheck.exit -eq 2) {
     Log 'NIGHTLY_ALREADY_RUNNING'
     exit 0
 }
-if ($LASTEXITCODE -ne 0) { Log 'Unable to verify nightly owner'; exit 10 }
+if ($ownerCheck.exit -ne 0) {
+    Log "Unable to verify nightly owner (exit $($ownerCheck.exit))"
+    exit 10
+}
 
 $markerPath = Join-Path $debug 'last_completed.json'
 $publicationPath = Join-Path $debug 'publication_result.json'
