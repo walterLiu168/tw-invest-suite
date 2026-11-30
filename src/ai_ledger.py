@@ -1404,6 +1404,31 @@ def build(date: str) -> dict:
         runs = load_sessions(cur)
         published_dates = [r['date'] for r in runs]
         flags = maintenance_flags(cur, published_dates)
+        # How much of the account's own population the 130% maintenance rule
+        # could actually fire on.  The rule needs the margin table; the table
+        # does not go back to the start of the rebuild, so a drawdown quoted
+        # on this page has to say which part of the sample that rule was in
+        # force for (D048: disclose what the number does not cover).
+        cur.execute("""SELECT MIN(trade_date) AS d0, MAX(trade_date) AS d1,
+                              COUNT(DISTINCT trade_date) AS n
+                       FROM finmind_taiwan_margin_maintenance""")
+        mrow = cur.fetchone() or {}
+        maintenance_coverage = {
+            'hard_rule_pct': RULES['maintenance_hard_rule'],
+            'table_first_date': str(mrow.get('d0') or '') or None,
+            'table_last_date': str(mrow.get('d1') or '') or None,
+            'table_days': int(mrow.get('n') or 0),
+            'account_sessions': len(published_dates),
+        }
+        if maintenance_coverage['table_first_date']:
+            lo = maintenance_coverage['table_first_date']
+            hi = maintenance_coverage['table_last_date']
+            covered = [d for d in published_dates if lo <= d <= hi]
+            maintenance_coverage['covered_sessions'] = len(covered)
+            maintenance_coverage['uncovered_sessions'] = (
+                len(published_dates) - len(covered))
+            maintenance_coverage['covered_share'] = (
+                len(covered) / len(published_dates)) if published_dates else None
         first = published_dates[0] if published_dates else date
         sessions, closes, opens = load_prices(cur, first)
     runs_by_date = {r['date']: r for r in runs}
@@ -1563,6 +1588,13 @@ def build(date: str) -> dict:
                  kill_scope='live-segment',
                  capital=WALTER_CAPITAL),
         WALTER_CAPITAL)
+
+    # ---- the full-history research numbers and the signal density (D054)
+    extra_stats = _load_extra_stats()
+    signal_stats = _signal_stats(runs_by_date, published_dates, equity,
+                                 shadow_equity, extra_stats)
+    final_verdict = _verdict_lines(total, live_total, shadow_total,
+                                   signal_stats, extra_stats)
 
     kind, note = verdict_line(total, rolling_row)
     live_kind, live_note = verdict_line(live_total, {})
@@ -1726,6 +1758,9 @@ def build(date: str) -> dict:
         # the positions the account actually held and the idle cash: measured
         # from the equity curve, so the page cannot quote a stale count
         'position_profile': position_profile,
+        # how much of the account's own sample the 130% maintenance rule
+        # could fire on: measured, so the drawdown can disclose it
+        'maintenance_coverage': maintenance_coverage,
         # the valuation fallback's sample: one interval per position, counted
         # from the same two replays, so the page cannot quote a stale count
         'valuation_sample': valuation_sample,
@@ -1965,6 +2000,10 @@ def build(date: str) -> dict:
                 '修正方式（帳本用自己的價格序列重算特徵值、或用今天的 DB 重寫那三場的已發布列）尚未執行，等規則決定。',
             ],
         },
+        'signal_stats': signal_stats,
+        'extra_stats': extra_stats,
+        'final_verdict': final_verdict,
+        'entry_rule_status': _entry_rule_status(extra_stats),
         'equity': equity,
         'benchmark': benchmark,
         'trades': result['trades'],
@@ -2321,6 +2360,412 @@ def _valuation_row(sample: dict) -> str:
             '<strong>賣出成交那一場不算持有日</strong>'
             '（引擎那場收盤前就把部位移出帳本，估值後備在那場沒有機會）。'
             '成交價則連這條後備都沒有：沒有資料庫價格就不成交（見第 12 列）。')
+
+
+
+# ---------------------------------------------------------------------------
+# The full-history research numbers (D054, 2026-11-30).
+#
+# The ledger's own mother population is the published sessions in the database:
+# 2026 so far.  The event study, the regime map and the concentration of the
+# signal need the rebuilt 2020-2026 history, which does not live in the
+# database, so they are read from a committed artifact.  When the artifact is
+# missing the page prints "未載入" instead of a number nobody can verify.
+#
+# The artifact carries the price snapshot it was measured on.  A price repair
+# moves those numbers, so the page prints when the measurement was made and
+# which price-sanity verdict was in force at the time.
+# ---------------------------------------------------------------------------
+EXTRA_STATS_PATH = ROOT / 'scripts' / 'ai_ledger_extra_stats.json'
+EXTRA_STATS_FALLBACK_PATH = (ROOT / 'scripts' / '_debug'
+                               / '_ai_ledger_extra_stats.json')
+
+# The candidate entry rule is NOT in force.  It was measured on the portfolio
+# (D052/D053) and it failed the real-money gate (D055), so the live account
+# keeps running AIV2.  The sentence that says so is built from the measured
+# numbers in the artifact, not typed in here.
+AIV3_CANDIDATE = '候選進場規則「依螢幕 long 期分數取前 6」'
+
+
+def _entry_rule_status(extra) -> str:
+    """Why the live account is still on AIV2 - measured, not asserted."""
+    gate = extra.get('portfolio_gate') or {}
+    verdict = str(gate.get('verdict') or '').upper()
+    if verdict == 'REJECTED':
+        return ('%s不採用：組合層級最大回撤 %s，真錢門檻是 %s；live 帳戶繼續跑 AIV2。'
+                % (AIV3_CANDIDATE, _pct(gate.get('mdd')),
+                   _pct(gate.get('mdd_limit'))))
+    if verdict == 'PENDING':
+        return ('%s正在價格資料修復後重新驗證；沒有通過組合層級門檻前不採用，'
+                'live 帳戶繼續跑 AIV2。' % AIV3_CANDIDATE)
+    return ('%s尚未通過組合層級門檻，不採用；live 帳戶繼續跑 AIV2。' % AIV3_CANDIDATE)
+
+
+def _load_extra_stats() -> dict:
+    """The research numbers the ledger cannot recompute from the database."""
+    for path in (EXTRA_STATS_PATH, EXTRA_STATS_FALLBACK_PATH):
+        try:
+            with open(path, encoding='utf-8-sig') as fh:
+                data = json.load(fh)
+        except Exception:
+            continue
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _avg_positions(equity) -> float | None:
+    """The average number of positions actually held, measured from the curve."""
+    days = 0
+    total = 0
+    for point in equity or []:
+        count = point.get('positions')
+        if isinstance(count, int):
+            days += 1
+            total += count
+    return (total / days) if days else None
+
+
+def _signal_stats(runs_by_date, published_dates, account_equity,
+                  shadow_equity, extra) -> dict:
+    """How many names could be bought at all, and how concentrated the signal is.
+
+    Measured, not asserted.  The prose used to carry "66% of the days have no
+    signal", which was true of the rebuilt 2020-2026 history and not of the
+    ledger's own 2026 population, so the page now prints both numbers with the
+    population each one belongs to.
+    """
+    sessions = len(published_dates)
+    with_longs = 0
+    mr_empty = 0
+    for date in published_dates:
+        run = runs_by_date.get(date) or {}
+        longs = [p for p in (run.get('picks') or []) if p.get('horizon') == 'long']
+        if not longs:
+            continue
+        with_longs += 1
+        if not any(mean_reversion(p) for p in longs):
+            mr_empty += 1
+    return {
+        'published_sessions': sessions,
+        'sessions_with_longs': with_longs,
+        'mr_empty_sessions': mr_empty,
+        'mr_empty_share': (mr_empty / with_longs) if with_longs else None,
+        'account_avg_positions': _avg_positions(account_equity),
+        'shadow_avg_positions': _avg_positions(shadow_equity),
+        'concentration': extra.get('concentration') or {},
+        'extra_generated_at': extra.get('generated_at'),
+        'extra_price_snapshot': extra.get('price_snapshot'),
+        'extra_sanity_verdict': extra.get('price_sanity_verdict'),
+    }
+
+
+def _verdict_lines(account, live, shadow, signal_stats, extra) -> list[dict]:
+    """What the page says first: one fact per line (D055 / D058).
+
+    The wording is fixed by the decision log.  Every number in it is measured
+    and interpolated from the committed artifact; a fact the artifact does not
+    carry is left out rather than guessed at.
+    """
+    lines = []
+    facts = extra.get('verdict_facts') or {}
+
+    def add(cls, text):
+        lines.append({'cls': cls, 'text': text})
+
+    add('bad', '❌ 這套系統目前不建議以真錢跟隨。')
+
+    if facts.get('tail_trimmed_mean') is not None:
+        median = facts.get('tail_median')
+        median_text = ('；中位數 %s 本身就是負的' % _pp(median)
+                       if median is not None and median < 0 else '')
+        add('bad',
+            '❌ 現行進場規則沒有統計優勢：把前瞻報酬分布修剪尾端（去掉前 1%% 事件）後，'
+            '%s 日前瞻超額 %s（對%s，t=%s）%s，正均值有 %s%% 由尾端貢獻。'
+            % (facts.get('tail_horizon'),
+               _pp(facts['tail_trimmed_mean']),
+               facts.get('tail_benchmark') or '台股指數',
+               ('%.2f' % float(facts['tail_t'])) if facts.get('tail_t') is not None
+               else '—',
+               median_text,
+               round((facts.get('tail_top1_share') or 0) * 100)))
+    if facts.get('risk_combinations'):
+        add('bad',
+            '❌ 風險結構過不了門檻：進場規則 × 持有期 × 曝險 × 市場風險關閉共 %s 種組合，'
+            '回撤全部落在 %s ～ %s，沒有一種進入 %s 的門檻（最好的一組 %s）。'
+            % (_num(facts['risk_combinations']),
+               _pct(facts['risk_mdd_best']), _pct(facts['risk_mdd_worst']),
+               _pct(facts.get('risk_limit')), _pct(facts['risk_mdd_best'])))
+    if facts.get('cost_min_annual') is not None:
+        gross = facts.get('gross_edge_annual')
+        combos = facts.get('risk_combinations')
+        if gross is not None and gross < 0:
+            add('bad',
+                '❌ 摩擦吃光毛邊際：在 %s 種量測組合裡，交易成本約占平均權益 %s～%s／年'
+                '（最高的年均 %s 次來回），'
+                '而現行規則修剪後的毛邊際本身就是負的（%s／年）——'
+                '成本還要再往上扣。'
+                % (_num(combos) if combos else '量測',
+                   _pct(facts['cost_min_annual']), _pct(facts['cost_max_annual']),
+                   round(facts.get('round_trips_per_year') or 0),
+                   _pct(gross)))
+        else:
+            add('bad',
+                '❌ 摩擦吃光毛邊際：在 %s 種量測組合裡，交易成本約占平均權益 %s～%s／年'
+                '（最高的年均 %s 次來回），修剪後的毛邊際只有約 %s／年。'
+                % (_num(combos) if combos else '量測',
+                   _pct(facts['cost_min_annual']), _pct(facts['cost_max_annual']),
+                   round(facts.get('round_trips_per_year') or 0),
+                   _pct(gross)))
+
+    savings = SAVINGS_RATE * 100
+    add('info', '🏦 這一頁要對照的線是 5 家銀行 1 年期定存 %.2f%%／年。' % savings)
+    if account:
+        add('bad' if (account.get('net_return') or 0) < 0 else 'ok',
+            '📉 回溯 %s 個交易日（%s～%s）：帳戶軌淨報酬 %s／對等權市場 %s／最大回撤 %s。'
+            % (_num(account.get('sessions')), account.get('start_date'),
+               account.get('end_date'), _pct(account.get('net_return')),
+               _pp(account.get('excess')), _pct(account.get('max_drawdown'))))
+        mdd = abs(account.get('max_drawdown') or 0)
+        tol1 = POLICIES['AIV1']['mdd_tolerance']
+        tol2 = POLICIES['AIV2']['mdd_tolerance']
+        if mdd:
+            add('bad' if mdd > tol1 else 'warn',
+                '❌ 回撤對門檻：帳戶軌的最大回撤 %s，'
+                '原始規則（AIV1）的 MDD 容忍是 %s、'
+                '現行規則（AIV2）是 %s——對 AIV1 是超標的，對 AIV2 是在門檻內的'
+                '（是門檻被放寬的結果，不是風險變小）。'
+                % (_pct(account.get('max_drawdown')), _pct(tol1), _pct(tol2)))
+    if shadow:
+        add('info',
+            '📈 回溯同一段母體：影子軌（MR 規則）淨報酬 %s／對等權市場 %s。'
+            % (_pct(shadow.get('net_return')), _pp(shadow.get('excess'))))
+    if live:
+        add('bad' if (live.get('net_return') or 0) < 0 else 'ok',
+            '🔻 前瞻 live 段 %s 個交易日（%s 起）：淨報酬 %s／對等權市場 %s／最大回撤 %s。'
+            % (_num(live.get('sessions')), live.get('start_date'),
+               _pct(live.get('net_return')), _pp(live.get('excess')),
+               _pct(live.get('max_drawdown'))))
+    share = signal_stats.get('mr_empty_share')
+    if share is not None:
+        add('warn',
+            '⚪ 影子軌零訊號日：%s／%s 個發佈交易日（%.1f%%）沒有任何標的符合進場條件'
+            '（帳本自己的母體）。'
+            % (_num(signal_stats.get('mr_empty_sessions')),
+               _num(signal_stats.get('sessions_with_longs')), share * 100))
+    study = extra.get('event_study') or {}
+    horizons = study.get('horizons') or []
+    peak = next((h for h in horizons if h.get('days') == 20), None)
+    if peak:
+        years = study.get('by_year') or []
+        negative = [y for y in years if (y.get('mean') or 0) < 0]
+        add('info',
+            '🟡 訊號本身有前瞻超額：%s 日平均 %s（勝率 %s、t=%s）。'
+            % (peak.get('days'), _pp(peak.get('mean')),
+               _pct(peak.get('hit'), 1), _num(peak.get('t'))))
+        add('warn',
+            '⚠️ 那條訊號 regime 依賴：逐年有 %s 個負年，而且超額會隨持有期衰減。'
+            % _num(len(negative)))
+
+    price_verdict = extra.get('price_sanity_verdict')
+    if price_verdict == 'PASS':
+        add('warn',
+            '⚠️ 頁面上的帳戶數字是真的，但它們是量測當時的價格快照（%s）；'
+            '而且大部分報酬來自少數尾端事件。'
+            % html.escape(str((extra.get('price_snapshot') or {})
+                              .get('sanity_generated_at') or '快照時間未載入')))
+    else:
+        add('warn', '⚠️ 頁面上的帳戶數字是真的，但那些數字是在已知有缺陷的歷史價格資料上算出來的，'
+                    '而且大部分報酬來自少數尾端事件。')
+    add('warn', '⚠️ 用法：這是研究與前瞻驗證帳，不是投資建議；不要拿它的訊號下真錢單。')
+    return lines
+
+def _price_data_row(extra) -> str:
+    """Where the price data stands, and which snapshot the numbers came from.
+
+    The research numbers on this page were measured on a price snapshot, and
+    a price repair moves them.  The row says which snapshot, it names the
+    script whose verdict decides whether a price-based measurement may be
+    quoted at all (D055: no forward measurement without a passing price
+    sanity check), and it keeps the first edition of that gate on the record
+    next to the second one.  The first edition's verdict is not hidden: the
+    reason its criteria were changed is itself part of the disclosure.
+    """
+    verdict = extra.get('price_sanity_verdict') or '未載入'
+    snapshot = extra.get('price_snapshot') or {}
+    generated = extra.get('generated_at') or '未載入'
+    second = extra.get('price_sanity_second_edition') or {}
+    first = extra.get('price_sanity_first_edition') or {}
+    lines = []
+    lines.append('2026-11-30 之前，<code>daily_data2_full</code> 的 2020–2025 含有三類缺陷：'
+                 '整列重複凍結（同一檔的整年收盤價都是同一個值）、'
+                 'FinMind 當日沒有價格時被複製填進來的假 K 棒、'
+                 '以及除權縮放列（整列等比縮放，Close 仍落在 [Low, High] 內，'
+                 '所以「Close 超出 Low/High」抓不到）。')
+    lines.append('這三類已在 2026-11-30 修復；每一列都先備份、可回滾，'
+                 '收據在 <code>_repair_*_receipt_*.json</code>。')
+    lines.append('這一頁的研究數字量測於 <code>%s</code>，'
+                 '價格健全性判定（第二版，證據式準則）：<strong>%s</strong>'
+                 % (html.escape(str(generated)), html.escape(str(verdict))))
+    failures = extra.get('price_sanity_failures') or second.get('failures')
+    if failures:
+        lines.append('未通過的項：%s'
+                     % html.escape('；'.join(str(f) for f in failures)))
+    if snapshot.get('sanity_generated_at'):
+        lines.append('該判定量測於 %s'
+                     % html.escape(str(snapshot.get('sanity_generated_at'))))
+    lines.append('第一版閘門（<code>scripts/_debug/_price_sanity_check.py</code>）的裁決是 '
+                 '<strong>%s</strong>，原樣保留不隱瞞；它的三條準則在真實市場資料上無法滿足'
+                 '（把「整年沒有價格」也算成凍結價、把兩個來源的覆蓋缺口算成缺陷、'
+                 '把權證的合法跳空與合法除權算成缺陷），'
+                 '所以第二版只改失敗條件、偵測器不動，兩版數字並列。'
+                 % html.escape(str(first.get('verdict') or '未載入')))
+    lines.append('價格健全性檢查沒有通過之前，任何前瞻量測都不成立。')
+    return '<br>'.join(lines)
+
+
+def _live_rule_versions_in_force(payload) -> list[dict]:
+    """Which rule versions the live segment ran under, and their MDD limits."""
+    versions = payload.get('live_rule_versions') or []
+    catalog = payload.get('rule_versions') or {}
+    out = []
+    for item in versions:
+        name = str(item.get('version') or '')
+        tol = (catalog.get(name) or {}).get('mdd_tolerance')
+        out.append({'version': name, 'from': item.get('from'),
+                    'mdd_tolerance': tol})
+    return out
+
+
+def _signal_face_row(payload) -> str:
+    """The signal side: how much the rule can offer, and where it concentrates.
+
+    Three measured numbers, each labelled with the population it belongs to:
+    the average number of positions the account actually held, the share of
+    published days with no signal at all, and how many names the signal
+    events fall on.  A rule that fires on a handful of names on a handful of
+    days is a different thing from a rule that is broadly available, and the
+    page has to say which one this is.
+    """
+    sig = payload.get('signal_stats') or {}
+    conc = sig.get('concentration') or {}
+    max_positions = (payload.get('rules') or {}).get('max_positions')
+    lines = ['<strong>訊號面：這條規則平均能放幾檔、幾天真的買得到、訊號集中在多少標的上</strong>：']
+    if sig.get('account_avg_positions') is not None:
+        lines.append('帳戶軌平均部位數 %s（規則上限 %s 檔）'
+                     % (_num(sig.get('account_avg_positions')), max_positions))
+    if sig.get('shadow_avg_positions') is not None:
+        lines.append('影子軌平均部位數 %s（規則上限 %s 檔）'
+                     % (_num(sig.get('shadow_avg_positions')), max_positions))
+    if sig.get('mr_empty_share') is not None:
+        lines.append('影子軌零訊號日 %s／%s 個發佈交易日（%.1f%%，帳本自己的母體）'
+                     % (_num(sig.get('mr_empty_sessions')),
+                        _num(sig.get('sessions_with_longs')),
+                        sig['mr_empty_share'] * 100))
+    if conc.get('zero_signal_share') is not None:
+        lines.append('全歷史母體零訊號日占比 %.1f%%（母體＝%s，與上一列不是同一個母體，不可混用）'
+                     % (conc['zero_signal_share'] * 100,
+                        html.escape(str(conc.get('population') or '重建的 2020-2026'))))
+    if conc.get('events') is not None:
+        lines.append('全歷史訊號事件 %s 個，涉及 %s 檔標的，前 10 檔占 %.1f%%'
+                     % (_num(conc.get('events')), _num(conc.get('tickers')),
+                        (conc.get('top10_share') or 0) * 100))
+    if len(lines) == 1:
+        return '訊號面：未載入。'
+    return '<br>'.join(lines)
+
+
+def _risk_face_row(payload) -> str:
+    """The risk side: the drawdown, the threshold it is measured against, and
+    the part of the sample where the 130% maintenance rule could not fire.
+
+    The live account's drawdown is the number Walter would have felt.  The
+    threshold it is compared against changed with the rule version, and one
+    of the exit rules had no data for most of the rebuild, so all three have
+    to be on the same line.
+    """
+    live = payload.get('live_metrics') or {}
+    facts = (payload.get('extra_stats') or {}).get('verdict_facts') or {}
+    versions = _live_rule_versions_in_force(payload)
+    cov = payload.get('maintenance_coverage') or {}
+    lines = ['<strong>風險面：live 帳戶的回撤，和它被拿來比的門檻</strong>：']
+    if live.get('max_drawdown') is not None:
+        lines.append('live 段（%s 起，%s 個交易日）最大回撤 %s'
+                     % (live.get('start_date'), _num(live.get('sessions')),
+                        _pct(live.get('max_drawdown'))))
+    if versions:
+        lines.append('live 段跨越的規則版本與 MDD 容忍：%s'
+                     % '、'.join('%s（%s 起，容忍 %s）'
+                                 % (v['version'], v.get('from'),
+                                    _pct(v['mdd_tolerance']))
+                                 for v in versions))
+        worst = min((v['mdd_tolerance'] for v in versions
+                     if v.get('mdd_tolerance') is not None), default=None)
+        if worst is not None and live.get('max_drawdown') is not None:
+            over = abs(live['max_drawdown']) > worst
+            lines.append('→ 對 %s 的門檻%s，對 %s 的門檻%s'
+                         % (_pct(worst),
+                            '是超標的' if over else '是在內的',
+                            _pct(max((v['mdd_tolerance'] for v in versions
+                                      if v.get('mdd_tolerance') is not None),
+                                     default=worst)),
+                            '是在內的' if not over else '是超標的'))
+    if facts.get('risk_combinations'):
+        lines.append('組合層級：進場規則 × 持有期 × 曝險 × 市場風險關閉共 %s 種組合，'
+                     '回撤全部落在 %s ～ %s，沒有一種進入 %s 的門檻（最好的一組 %s）'
+                     % (_num(facts['risk_combinations']),
+                        _pct(facts.get('risk_mdd_best')),
+                        _pct(facts.get('risk_mdd_worst')),
+                        _pct(facts.get('risk_limit')),
+                        _pct(facts.get('risk_mdd_best'))))
+    if cov.get('table_first_date'):
+        lines.append('維持率規則（破 %s%%）的資料只覆蓋 %s ～ %s（%s 個交易日），'
+                     '帳戶母體 %s 個發佈交易日裡有 %s 個在覆蓋範圍內'
+                     % (_num(cov.get('hard_rule_pct')),
+                        cov.get('table_first_date'), cov.get('table_last_date'),
+                        _num(cov.get('table_days')),
+                        _num(cov.get('account_sessions')),
+                        _num(cov.get('covered_sessions'))))
+        lines.append('→ 覆蓋範圍之前的期間，這一條出場規則從未被實測；'
+                     '那些期間的回撤數字是在沒有這一條規則的情況下算出來的')
+    if len(lines) == 1:
+        return '風險面：未載入。'
+    return '<br>'.join(lines)
+
+
+def _cost_face_row(payload) -> str:
+    """The cost side: what friction takes, against the gross edge that is left.
+
+    Both numbers come from the same measurement, so they can be put next to
+    each other: a gross edge smaller than the cost is a net loss by
+    construction, and the page says so instead of leaving the reader to do
+    the subtraction.
+    """
+    facts = (payload.get('extra_stats') or {}).get('verdict_facts') or {}
+    lines = ['<strong>成本面：交易成本吃掉多少，修剪後還剩多少毛邊際</strong>：']
+    if facts.get('cost_min_annual') is not None:
+        lines.append('交易成本約占平均權益 %s ～ %s／年（跨全部量測組合的範圍）'
+                     % (_pct(facts.get('cost_min_annual')),
+                        _pct(facts.get('cost_max_annual'))))
+    if facts.get('round_trips_per_year') is not None:
+        lines.append('年均來回 %s 次（最少 %s 次）'
+                     % (_num(facts.get('round_trips_per_year')),
+                        _num(facts.get('round_trips_per_year_min'))))
+    if facts.get('gross_edge_annual') is not None:
+        gross = facts['gross_edge_annual']
+        lines.append('修剪尾端後的毛邊際約 %s／年%s'
+                     % (_pct(gross),
+                        '（負的：規則在扣掉尾端事件之後本身就沒有正邊際）'
+                        if gross < 0 else ''))
+    if (facts.get('cost_min_annual') is not None
+            and facts.get('gross_edge_annual') is not None):
+        if facts['gross_edge_annual'] < facts['cost_min_annual']:
+            lines.append('→ 毛邊際小於成本，淨額必然為負；'
+                         '這一條不是估計，是同一組量測裡的兩個數相減')
+        else:
+            lines.append('→ 毛邊際大於成本下限，差額是這一條規則的全部空間')
+    if len(lines) == 1:
+        return '成本面：未載入。'
+    return '<br>'.join(lines)
 
 
 def _position_profile(equity: list) -> dict:
@@ -3351,6 +3796,18 @@ def render_html(payload: dict) -> str:
         '<tr><th class="rowhead">14</th><td>'
         + _second_source_row(payload.get('second_source') or {})
         + '</td></tr>'
+        '<tr><th class="rowhead">15</th><td>'
+        + _signal_face_row(payload)
+        + '</td></tr>'
+        '<tr><th class="rowhead">16</th><td>'
+        + _risk_face_row(payload)
+        + '</td></tr>'
+        '<tr><th class="rowhead">17</th><td>'
+        + _cost_face_row(payload)
+        + '</td></tr>'
+        '<tr><th class="rowhead">18</th><td><strong>歷史價格資料的品質</strong>：'
+        + _price_data_row(payload.get('extra_stats') or {})
+        + '</td></tr>'
         '</tbody></table></section>')
 
     live_block = ''
@@ -3433,6 +3890,21 @@ def render_html(payload: dict) -> str:
             f'<td class="num {_dir(m.get("max_drawdown"))}">{_pct(m.get("max_drawdown"))}</td>'
             f'<td class="num">{block.get("buys", 0)}</td>'
             f'<td class="num muted">{html.escape(executable)}</td></tr>')
+    # How to read that table: five numbers decide, the rest is explanation.
+    # Writing the five down here stops the table from being read as "the
+    # combination with the nicest number wins".
+    comparison_note = (
+        '<p class="caveat">⚠️ <strong>這張表怎麼讀：只有五個數字參與判定。</strong>'
+        '①淨報酬（年化後要贏過 %s／年的銀行定存線）；'
+        '②對等權市場的超額（要 &gt; 0）；'
+        '③對曝險配對市場的超額（要 &gt; 0——多數日子是空倉時，賺錢要贏過「同樣曝險下的市場」）；'
+        '④最大回撤（要 ≤ %s）；'
+        '⑤買進次數（交易成本從這裡來，買得越多、剩下的越少）。'
+        '<br>其餘欄位是說明用的，不參與判定。'
+        '四個組合用的是同一段母體、同一個基準、同一套出場規則，'
+        '差別只有規則版本與成交模型——所以差出來的數字是規則造成的，不是母體造成的。</p>'
+        % (html.escape('%.2f%%' % (SAVINGS_RATE * 100)),
+           html.escape(_pct(RULES['max_drawdown']))))
 
     # ---- the kill switch: the state right now, and what it would have done
     kill = payload.get('kill_switch') or {}
@@ -3696,6 +4168,116 @@ def render_html(payload: dict) -> str:
             f'<td class="num">{_pct(block.get("avg_effective_rate"), 3)}</td>'
             f'<td class="num">{_pct(block.get("max_effective_rate"), 3)}</td></tr>')
 
+    # ---- the final verdict block (D050 / D054): one fact per line
+    verdict_lines_block = ''
+    for line in (payload.get('final_verdict') or []):
+        verdict_lines_block += ('<p class="fv %s">%s</p>'
+                                % (line.get('cls') or 'info',
+                                   html.escape(str(line.get('text') or ''))))
+
+    # ---- the signal density and the concentration of the signal
+    sig = payload.get('signal_stats') or {}
+    conc = sig.get('concentration') or {}
+    extra = payload.get('extra_stats') or {}
+    density_rows = ''
+    density_items = (
+        ('帳戶軌平均部位數', sig.get('account_avg_positions'), 'num',
+         '由權益曲線實測；規則上限 6 檔'),
+        ('影子軌平均部位數', sig.get('shadow_avg_positions'), 'num',
+         '由權益曲線實測；規則上限 6 檔'),
+        ('發佈交易日數', sig.get('published_sessions'), 'num',
+         '帳本自己的母體（2026 起）'),
+        ('影子軌零訊號日占比', sig.get('mr_empty_share'), 'pct',
+         '帳本自己的母體：發佈日裡沒有任何標的符合進場條件'),
+        ('全歷史零訊號日占比', conc.get('zero_signal_share'), 'pct',
+         '重建的 2020-2026 母體（母體與上一列不同，不可混用）'),
+        ('訊號事件數', conc.get('events'), 'num', '全歷史母體'),
+        ('訊號事件的標的數', conc.get('tickers'), 'num',
+         '全歷史母體：事件的集中度'),
+    )
+    for label, value, kind, note in density_items:
+        if value is None:
+            continue
+        shown = _pct(value) if kind == 'pct' else _num(value)
+        density_rows += ('<tr><th class="rowhead">%s</th><td class="num">%s</td>'
+                         '<td class="muted">%s</td></tr>'
+                         % (html.escape(label), shown, html.escape(note)))
+
+    # ---- the forward excess of the signal itself (event study)
+    study = extra.get('event_study') or {}
+    horizons = study.get('horizons') or []
+    years = study.get('by_year') or []
+    event_study_block = ''
+    if horizons or years:
+        if horizons:
+            event_study_block += (
+                '<table><thead><tr><th class="rowhead">持有期</th><th>平均超額</th>'
+                '<th>勝率</th><th>t 值</th><th>事件數</th></tr></thead><tbody>')
+            for row in horizons:
+                event_study_block += (
+                    '<tr><th class="rowhead">%s 個交易日</th>'
+                    '<td class="num %s">%s</td>'
+                    '<td class="num">%s</td><td class="num">%s</td>'
+                    '<td class="num">%s</td></tr>'
+                    % (html.escape(str(row.get('days'))),
+                       _dir(row.get('mean')), _pp(row.get('mean')),
+                       _pct(row.get('hit'), 1), _num(row.get('t')),
+                       _num(row.get('n'))))
+            event_study_block += '</tbody></table>'
+        if years:
+            event_study_block += (
+                '<h3>逐年（%s 個交易日）</h3>'
+                '<table><thead><tr><th class="rowhead">年份</th><th>平均超額</th>'
+                '<th>事件數</th></tr></thead><tbody>'
+                % html.escape(str(study.get('horizon_label') or 20)))
+            for row in years:
+                event_study_block += (
+                    '<tr><th class="rowhead">%s</th>'
+                    '<td class="num %s">%s</td><td class="num">%s</td></tr>'
+                    % (html.escape(str(row.get('year'))), _dir(row.get('mean')),
+                       _pp(row.get('mean')), _num(row.get('n'))))
+            event_study_block += '</tbody></table>'
+        event_study_block += (
+            '<p class="caveat">⚠️ 這是<strong>訊號層級</strong>的前瞻超額，'
+            '不是帳戶層級的結果：訊號有 edge ≠ 帳戶賺得到錢，帳戶還要付成本、'
+            '而且很多日子根本沒有訊號可買。</p>')
+        if study.get('population'):
+            event_study_block += ('<p class="muted">母體：%s</p>'
+                                  % html.escape(str(study['population'])))
+        if extra.get('generated_at'):
+            event_study_block += (
+                '<p class="muted">量測時間：%s；價格健全性檢查：%s。</p>'
+                % (html.escape(str(extra.get('generated_at'))),
+                   html.escape(str(extra.get('price_sanity_verdict') or '未載入'))))
+
+    # ---- the regime table: the signal's excess -> what the account got
+    regime_rows = ''
+    for regime in (extra.get('regimes') or []):
+        for key, label in (('signal_only', '只持有訊號'),
+                            ('full_pool', '持有全池等權')):
+            block = regime.get(key) or {}
+            if not block:
+                continue
+            regime_rows += (
+                '<tr><th class="rowhead">%s</th><td class="muted">%s</td>'
+                '<td class="num">%s</td><td class="num">%s</td>'
+                '<td class="num">%s</td><td class="num">%s</td>'
+                '<td class="num %s">%s</td></tr>'
+                % (html.escape(str(regime.get('regime'))), html.escape(label),
+                   _pct(block.get('zero_signal_share')),
+                   _num(block.get('avg_signals')),
+                   _pct(block.get('avg_exposure')),
+                   _num(block.get('avg_positions')),
+                   _dir(block.get('exposure_paired_excess')),
+                   _pp(block.get('exposure_paired_excess'))))
+    regime_block = ''
+    if regime_rows:
+        regime_block = (
+            '<table><thead><tr><th class="rowhead">regime</th><th>口徑</th>'
+            '<th>零訊號日占比</th><th>平均訊號數</th><th>平均曝險</th>'
+            '<th>平均部位數</th><th>曝險配對超額</th></tr></thead>'
+            '<tbody>%s</tbody></table>' % regime_rows)
+
     page = f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -3749,6 +4331,11 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
 .sw {{ display:inline-block; width:18px; height:3px; vertical-align:middle; margin-right:5px; }}
 .sw.eq {{ background:var(--acc); }}
 .sw.bm {{ background:var(--muted); }}
+.fv {{ margin:0 0 6px; font-size:.92rem; }}
+.fv.bad {{ color:var(--red); }}
+.fv.warn {{ color:var(--amber); }}
+.fv.ok {{ color:var(--green); }}
+.fv.info {{ color:var(--ink); }}
 </style>
 </head>
 <body>
@@ -3783,6 +4370,12 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
 </div>
 <main>
 <section>
+  <h2>最終判定（先看這裡）</h2>
+{verdict_lines_block}
+  <p class="caveat">⚠️ 這一頁是帳本的自我審計，不是績效保證。每一個數字都是量測出來的，
+  沒量到的就寫「未載入」，不會用句話補。</p>
+</section>
+<section>
   <h2>判定</h2>
   <p class="verdict {verdict}">{mark} <b>{html.escape(payload.get("verdict_note") or "")}</b></p>
   <p class="caveat">⚠️ 這一頁是帳本的自我審計，不是績效保證。規則是在看過資料之後定的，
@@ -3813,9 +4406,25 @@ th.rowhead {{ color:var(--muted); font-weight:500; }}
   <p class="caveat">{benchmark_note}</p>
   {live_block}
 </section>
+<section>
+  <h2>訊號密度與曝險</h2>
+  <table>
+    <thead><tr><th class="rowhead">量測項目</th><th>數值</th><th>母體／註記</th></tr></thead>
+    <tbody>{density_rows}</tbody>
+  </table>
+</section>
+<section>
+  <h2>訊號本身的前瞻超額（事件研究）</h2>
+  {event_study_block}
+</section>
+<section>
+  <h2>多 regime 分解：訊號層級的超額 → 帳戶層級的結果</h2>
+  {regime_block}
+</section>
 {disclosures}
 <section>
   <h2>規則版本 × 成交模型（同一段母體、同一個基準）</h2>
+  {comparison_note}
   <p class="muted">{html.escape(str((payload.get('rule_comparison') or {}).get('note') or ''))}</p>
   <table>
     <thead><tr><th class="rowhead">組合</th><th>淨報酬</th><th>市場</th><th>超額</th>
