@@ -2599,7 +2599,7 @@ D055～D061 的結論都建立在「待修的壞資料」或「修完但未重�
 2. **訊號本身仍有一個小而真的優勢**：「依螢幕評分取前 6」在 20 日窗口有 **+0.819pp（t=+5.70，對 TWII）**，但 60 日就消失（+0.075pp、t 不顯著）、2022／2024 為負、regime 依賴，且撐不起 −60% 的組合回撤。**AIV3 維持不採用**，live 維持 AIV2。
 3. **「更換進場規則」不是答案，降低換手與曝險也不是答案**（D056／D058／本條三處一致）→ **需要的是一個在修剪尾端後年化仍有 ≥5～8% 的訊號**，現有的兩個規則都做不到。
 4. **量測紀律再收緊一條**：任何門禁式判定，**不可評估的準則必須標為 NOT_EVALUABLE，不得讀成 PASS**（G3 就是這樣被我自己抓到的）；任何門禁必須先證明它**比對過第二來源**（`rows_compared > 0`），否則可能是空轉。
-5. **新的揭露缺口**：已發布的 `ai-ledger.json` 裡，`rule_versions.AIV1` 與 `rule_versions.AIV2` **都沒有帶 `max_drawdown`** → 讀者無法從已發布資料驗證「AIV2 的 MDD 容忍是 40%」這個頁面上的說法（該值只在程式碼裡）。**建議下一次 render 把兩個版本的 `max_drawdown` 一併輸出**。
+5. ~~**新的揭露缺口**：已發布的 `ai-ledger.json` 裡，`rule_versions.AIV1` 與 `rule_versions.AIV2` **都沒有帶 `max_drawdown`** → 讀者無法從已發布資料驗證「AIV2 的 MDD 容忍是 40%」這個頁面上的說法（該值只在程式碼裡）。~~ **（2026-12-01 00:25 勘誤：此項不成立。）** 讀者**查得到**：已發布的 `ai-ledger.json` 裡 `rule_versions.AIV1.mdd_tolerance = 0.25`、`rule_versions.AIV2.mdd_tolerance = 0.40`，與頁面一致——**是我找錯了 key 名**（我找 `max_drawdown`，實際叫 `mdd_tolerance`）。**真正剩下的問題是命名歧義而非缺值**：同一個 payload 裡 `rules.max_drawdown = 0.25`（語意是**容忍值**）與 `rule_versions.*.mdd_tolerance` 指同一件事卻用兩個名字，而 `max_drawdown` 這個名字在別處又指**實測回撤**。→ **建議改 schema 命名**（`rules.max_drawdown` → `rules.mdd_tolerance`），**不要**再新增一個叫 `max_drawdown` 的 key，那會讓「容忍值」與「實測值」共用一個更容易誤讀的名字。
 6. **真錢樣本還要再等**：live 段現在 4 個交易日，要滿 20 個（G1）還要約 16 個交易日。在那之前 G2／G3 都無法用前瞻資料判定，只能用母體的修剪統計。
 
 **量測**：`scripts/_debug/_remeasure_all.py`（一鍵重測，閘門不過即中止）、`_real_money_gate.py`（機器判定＋artifact 自我核對）、`_edge_tail_test.py`、`_gate_clipped.py`、`_hold_period_sweep.py`、`_exposure_envelope.py`、`_build_adjusted_matrix.py`（皆唯讀、gitignored）。
@@ -2680,3 +2680,36 @@ D063 說這是一個賺尾端的策略（修剪後實現淨報酬不顯著、中
 5. **研究方向的收斂不變**：要嘛找到一個修剪後仍顯著（t>3）**且逐年不為負**的訊號，要嘛放棄用這條線付 MiniMax 費用。已排除的辯解：資料缺陷（D057）、除權偏誤（D060／本條）、部位數／曝險／持有期／風險關閉（D056／D058／D063）。
 
 **量測**：`scripts/_debug/_build_adjusted_matrix.py`（從修復後的矩陣重建前復權序列）、`_realised_trade_test.py`（以 `PRICE_MATRIX` 環境變數切換價格集）（皆唯讀、gitignored）。
+
+## D065: D056／D058 的措辭更正（綁住回撤的是集中度，不是策略）、以及「改 hashed 檔案」的真正風險
+
+**決策**：2026-12-01 00:35
+
+**Context**：
+
+**(1) D056／D058 的措辭要更正一半（計畫 session 已接受，理由寫在 `docs/RESP-2026-12-01-01-*.md` §1；那兩個條目是本檔的，所以由本檔更正）**
+- D056 說「**風險結構才是綁住的那一個**」→ 更正為：**綁住「回撤」的是集中度（6 檔），不是策略本身。** D063 量到：**N=24、曝險 50% → MDD −24.5%～−25.4%，進了 25% 的門檻**；而每部位變小、每部位換手率不變 → 摩擦占平均權益的比例不變，全部 12 檔的平均邊際還比前 6 檔大（修剪後 20 日超額 +0.885pp vs +0.819pp）。**D056 把一個有條件的結論寫成了無條件的。**
+- D056／D058 說「**需要的是更好的訊號，不是更好的風險管理**」→ 精確化：**風險管理那一半確實無解**（規則×持有期×曝險×市場風險關閉全掃過，沒有任何設定能讓它賺過存款）；但「風險管理救不了」的前提是「只靠風險管理」——**部位數這個風險管理維度其實有效**（回撤那一半可解），**無效的是回報那一半**（修剪後實現淨報酬 t ≤ +1.70、中位數交易是虧的、前 1% 貢獻 48%、2022 賠 18.7%）。
+- → 整條線的綁住點：**不是回撤，是報酬。**（此更正不動 D055／D058 的任何判定線與門檻。）
+
+**(2) 「改 hashed 檔案」的真正風險：不是發布漂移，是 catch-up 重建**
+今晚 00:00 之後實測（唯讀）：`daily_certification_catchup.py --check-only` → `{"target_date": "2026-11-30", "latest_data_date": "2026-11-30", "nightly_id": "63fd231b…", "status": "ALREADY_CERTIFIED"}`；`certification_valid("2026-11-30") → True`、`release_published → True`、`pipeline_state.py verify` → **exit 0**。→ **01:00 那場 catch-up 不會重建**，今晚已認證的 marker 是安全的。
+但程式第 162 行的結構是：**重建與否只看 `certification_valid(data_date)`**，不是看資料日期、不是看時段。→ **只要在兩輪 nightly 之間改動任何 hashed 檔案，下一場 catch-up 就會 `run_daily.ps1 -Force` 重跑一整輪（約 100 分鐘）並替換掉已認證的 marker**，接著每一場 hourly catch-up 都會再跑一輪。
+→ **這是「改 hashed 檔案」真正的風險，比「頁面數字漂移」嚴重**：它會變成每小時一次的整輪重建。所以接下來所有 hashed 檔案的改動（`src/ai_ledger.py`、`scripts/ai_ledger_extra_stats.json`、新的裁決碼模組）必須**在同一個窗口內一次落地**，讓那一輪 nightly 直接認證新來源，且窗口內不得有 hourly catch-up 插進來重建。
+
+**(3) 頁面整合的形狀：採計畫 session 的反方案，我的原提案撤回**
+我原本提「render 時重算 → 斷言手寫文字 == 重算結果」。**撤回**：那會讓「忘了改措辭」變成**發布阻塞**，而且一旦斷言失敗 → 認證失效 → catch-up 每小時重跑一整輪（就是 (2) 的機制）→ **自製 DoS**。
+正確形狀：**裁決碼層（機器）→ 文字層（由裁決碼插值，數字全部來自 payload）→ 斷言層只斷言裁決碼自洽**（閘門 `rows_compared > 0`、兩版閘門裁決一致、`tail_test.S1_20_twii` == `live_rule_tail_test`、`NOT_EVALUABLE` 沒有被當成 PASS、頁面數字與 payload 逐一對得上）。
+已交付 **`scripts/ai_verdict_codes.py`**：輸出 P0／G1／G2／G3／G4／G5／G6 各自的裁決碼與決定它的數字、`NOT_EVALUABLE` 第三態、11 項 artifact 自我核對、整體狀態（PASS／FAIL／UNVERIFIED）。**目前未進 SOURCE_FILES，故不影響今晚的認證**；要進認證集合時由計畫 session 決定時機與同步方式。
+
+**(4) D062 第 5 項的勘誤（讀者其實查得到）**
+我說「`rule_versions` 沒帶 `max_drawdown` → 讀者查不到 AIV2 的 40%」——**錯在我找錯了 key 名**：已發布的 `ai-ledger.json` 裡是 `rule_versions.AIV1.mdd_tolerance = 0.25`、`rule_versions.AIV2.mdd_tolerance = 0.40`，與頁面一致。**真正的問題是命名歧義**：同一個 payload 裡 `rules.max_drawdown = 0.25` 的語意是**容忍值**，而 `max_drawdown` 這個名字在別處指**實測回撤**。→ **應改 schema 命名**（`rules.max_drawdown` → `rules.mdd_tolerance`），**不是**再新增一個叫 `max_drawdown` 的 key（那會讓兩種語意共用一個更容易誤讀的名字）。
+
+**Decision**：
+
+1. **D056／D058 的措辭依 (1) 更正；判定線與門檻不動。** 往後引用請用「**綁住這條線的是報酬，不是回撤**」這個說法。
+2. **hashed 檔案的改動必須落在同一個窗口一次落地**，且窗口內不得讓 hourly catch-up 插進來重建；改動前先用 `daily_certification_catchup.py --check-only` 與 `pipeline_state.py verify` 確認當下的狀態。
+3. **頁面整合採裁決碼 → 插值 → 只斷言自洽**；`scripts/ai_verdict_codes.py` 是交付物。
+4. **D062 第 5 項的命名問題改 schema 命名**（`rules.mdd_tolerance`），不新增同名 key。
+
+**量測**：`scripts/ai_verdict_codes.py`（裁決碼模組）、`scripts/_debug/_real_money_gate.py`（同一套邏輯的獨立腳本版，兩者必須給出相同裁定）、`daily_certification_catchup.py --check-only` 與 `pipeline_state.py verify`（唯讀狀態查核）。
