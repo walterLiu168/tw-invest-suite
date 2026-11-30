@@ -6,7 +6,7 @@
 # instance, so every later hourly catch-up was silently skipped.  Run the
 # publisher as a child process with a hard deadline and kill the whole tree
 # when it overruns.
-param([int]$PublishTimeoutSeconds = 2700)
+param([int]$PublishTimeoutSeconds = 2700, [int]$CatchupTimeoutSeconds = 9900, [int]$CatchupStallSeconds = 900)
 $ErrorActionPreference = 'Continue'
 $runtime = 'C:\Users\icemo\.claude\skills\tw-invest-suite\scripts'
 Set-Location $runtime
@@ -152,5 +152,70 @@ if (Test-Path $markerPath) {
 }
 
 Log 'delegating to daily_certification_catchup.py'
-& C:\Python314\python.exe daily_certification_catchup.py 2>&1 | Tee-Object -FilePath (Join-Path $debug 'certification_catchup_latest.log')
-exit $LASTEXITCODE
+# The delegation needs a deadline too.  On 2026-11-30 19:00 the python child
+# never wrote its result line and this guard stayed alive for 80 minutes, so
+# the task stayed in Running state (MultipleInstances=IgnoreNew) and every
+# later hourly catch-up was silently skipped.  The publisher above was already
+# fixed this way; the delegation was not.  Run the child with file
+# redirection instead of a live pipe - a pipe that never reaches EOF is what
+# kept this guard alive - and give up when the child stops making progress.
+$catchupStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+$catchupStdout = Join-Path $debug "certification_catchup_$catchupStamp.stdout.log"
+$catchupStderr = Join-Path $debug "certification_catchup_$catchupStamp.stderr.log"
+$env:PYTHONIOENCODING = 'utf-8'
+$env:PYTHONUTF8 = '1'
+$catchupProcess = Start-Process -FilePath 'C:\Python314\python.exe' `
+    -ArgumentList @('daily_certification_catchup.py') `
+    -WorkingDirectory $runtime `
+    -PassThru -WindowStyle Hidden `
+    -RedirectStandardOutput $catchupStdout -RedirectStandardError $catchupStderr
+# Cache the handle before the child exits: without it .ExitCode comes back
+# empty, and an empty exit code compares equal to 0 - a failed catch-up would
+# then be reported as a success.
+$null = $catchupProcess.Handle
+$catchupDeadline = (Get-Date).AddSeconds($CatchupTimeoutSeconds)
+$lastProgress = Get-Date
+$lastSize = -1
+while (-not $catchupProcess.HasExited) {
+    if ((Get-Date) -ge $catchupDeadline) {
+        Log "catch-up overran $CatchupTimeoutSeconds s; killing pid $($catchupProcess.Id) with its children"
+        & taskkill.exe /PID $catchupProcess.Id /T /F | Out-Null
+        Log 'catch-up killed after timeout; the next hourly catch-up retries'
+        exit 10
+    }
+    # Progress = the child wrote more output, or it is running a real
+    # sub-process (a rebuilt nightly).  With neither signal the child is stuck
+    # and the hourly slot must not be burned on it.
+    $size = 0
+    foreach ($f in @($catchupStdout, $catchupStderr)) {
+        if (Test-Path $f) { $size += (Get-Item $f).Length }
+    }
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($catchupProcess.Id)" -ErrorAction SilentlyContinue)
+    if ($size -ne $lastSize -or $children.Count -gt 0) {
+        $lastProgress = Get-Date
+        $lastSize = $size
+    }
+    elseif (((Get-Date) - $lastProgress).TotalSeconds -ge $CatchupStallSeconds) {
+        Log "catch-up made no progress for $CatchupStallSeconds s; killing pid $($catchupProcess.Id) with its children"
+        & taskkill.exe /PID $catchupProcess.Id /T /F | Out-Null
+        Log 'catch-up killed after stall; the next hourly catch-up retries'
+        exit 10
+    }
+    Start-Sleep -Seconds 15
+}
+$catchupProcess.WaitForExit()
+$catchupExit = $catchupProcess.ExitCode
+if ($null -eq $catchupExit) {
+    Log 'catch-up exit code was not readable; treating the run as failed'
+    exit 10
+}
+# Keep the canonical latest log readable by the same consumers as before.
+$catchupOutput = ''
+if (Test-Path $catchupStdout) {
+    $catchupOutput = [System.IO.File]::ReadAllText($catchupStdout, [System.Text.Encoding]::UTF8)
+}
+if (-not [string]::IsNullOrWhiteSpace($catchupOutput)) {
+    $catchupOutput | Tee-Object -FilePath (Join-Path $debug 'certification_catchup_latest.log')
+}
+Log "catch-up finished exit=$catchupExit stdout=$catchupStdout"
+exit $catchupExit
