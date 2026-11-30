@@ -2423,7 +2423,7 @@ GROUP BY Ticker, Open, High, Low, Close, Volume HAVING COUNT(*) > 1
 
 ## D058: 市場級風險關閉開關有效但不足——現有規則無法通過真錢門檻，需要的是更好的訊號
 
-**決策**：2026-11-30 13:55
+**決策**：2026-11-30 13:33
 
 **Context**：
 
