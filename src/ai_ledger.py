@@ -1517,6 +1517,15 @@ def build(date: str) -> dict:
 
     live = [p for p in equity if p['date'] >= LIVE_START]
     live_total = segment_metrics(equity, benchmark, live)
+    # The number of trades the forward segment actually made.  Without it a
+    # gate cannot tell "the account never traded" from "the count was not
+    # published" (D069 / G1b), and a long run of sessions in which nothing
+    # happened would look like evidence.
+    live_total['closed_trades'] = len(
+        [t for t in (result.get('trades') or [])
+         if (t.get('date') or '') >= LIVE_START and t.get('action') == 'sell'])
+    live_total['trades'] = len(
+        [t for t in (result.get('trades') or []) if (t.get('date') or '') >= LIVE_START])
     live_versions = []
     for point in equity:
         if point['date'] < LIVE_START:
@@ -3050,6 +3059,15 @@ def _live_segment_row(payload) -> str:
                     _num(ls.get('sessions_remaining')),
                     _num(ls.get('sessions_required')),
                     _num(ls.get('sessions_required'))))
+    g1b = ((payload.get('verdict_codes') or {}).get('verdicts') or {}).get('G1b')
+    if g1b:
+        lines.append('機器裁決對「前瞻樣本必須真的有交易」這一條的判定是 '
+                     '<strong>%s</strong>（要求 %s，實測 %s 筆平倉）：'
+                     'NOT_EVALUABLE 是「還不能評估」，FAIL 是「這一條沒過」，'
+                     '兩者都不算通過。'
+                     % (html.escape(str(g1b.get('state') or '')),
+                        html.escape(str(g1b.get('requirement') or '')),
+                        _num(g1b.get('value'))))
     return '<br>'.join(lines)
 
 
