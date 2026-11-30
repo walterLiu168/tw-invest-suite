@@ -61,6 +61,9 @@ SOURCE_FILES = (
     "yfinance_daily.py", "yfinance_batch.py", "cache_manager.py",
     "finmind_batch.py", "finmind_client.py",
     "groove_service_watch.ps1", "news_refresh_watchlist.py",
+    # The machine verdict codes the page interpolates: the release is
+    # certified against them, so they belong to the certified sources.
+    "ai_verdict_codes.py",
 )
 
 

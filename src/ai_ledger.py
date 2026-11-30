@@ -41,6 +41,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import pipeline_state as ps
+# The machine verdict codes: the page interpolates them, so this module is
+# part of the certified source set.  A failing criterion is a FAIL and an
+# unevaluable one is NOT_EVALUABLE - neither of them raises here.
+import ai_verdict_codes as vc
 
 RULES = {
     'version': 'AIV1',
@@ -1593,8 +1597,9 @@ def build(date: str) -> dict:
     extra_stats = _load_extra_stats()
     signal_stats = _signal_stats(runs_by_date, published_dates, equity,
                                  shadow_equity, extra_stats)
+    live_segment = _live_segment_facts(result)
     final_verdict = _verdict_lines(total, live_total, shadow_total,
-                                   signal_stats, extra_stats)
+                                   signal_stats, extra_stats, live_segment)
 
     kind, note = verdict_line(total, rolling_row)
     live_kind, live_note = verdict_line(live_total, {})
@@ -1712,7 +1717,7 @@ def build(date: str) -> dict:
         f'{max(r["net"] for r in h3_cells)*100:+.2f}% 變 +7.49%——'
         f'而影子帳自己預設口徑的那一格是負的（見影子帳的揭露）。')
 
-    return {
+    payload = {
         'date': date,
         'nightly_id': (ps.read_json(ps.STATE).get('nightly_id') if ps.STATE.is_file() else ''),
         'rule_version': policy_for(date)['version'],
@@ -2011,6 +2016,9 @@ def build(date: str) -> dict:
         'cash': result['cash'],
         'sessions_available': len(published_dates),
     }
+    payload['live_segment'] = live_segment
+    payload['verdict_codes'] = _verdict_codes(payload, extra_stats)
+    return payload
 
 
 def _history_files_vs_today(equity: list) -> dict:
@@ -2459,7 +2467,8 @@ def _signal_stats(runs_by_date, published_dates, account_equity,
     }
 
 
-def _verdict_lines(account, live, shadow, signal_stats, extra) -> list[dict]:
+def _verdict_lines(account, live, shadow, signal_stats, extra,
+                   live_segment=None) -> list[dict]:
     """What the page says first: one fact per line (D055 / D058).
 
     The wording is fixed by the decision log.  Every number in it is measured
@@ -2569,6 +2578,15 @@ def _verdict_lines(account, live, shadow, signal_stats, extra) -> list[dict]:
             % (_num(live.get('sessions')), live.get('start_date'),
                _pct(live.get('net_return')), _pp(live.get('excess')),
                _pct(live.get('max_drawdown'))))
+        ls = live_segment or {}
+        if ls and not ls.get('trades'):
+            add('warn',
+                '⚠️ 那 %s 個交易日裡帳戶 0 買 0 賣：這段的前瞻數字是 %s 檔既有部位的被動計價，'
+                '不是前瞻交易紀錄 → 可評估性標 %s（不是 PASS），還差 %s 個交易日才滿 %s 場。'
+                % (_num(ls.get('sessions')), _num(ls.get('positions_held')),
+                   html.escape(str(ls.get('state') or '')),
+                   _num(ls.get('sessions_remaining')),
+                   _num(ls.get('sessions_required'))))
     share = signal_stats.get('mr_empty_share')
     if share is not None:
         add('warn',
@@ -2786,6 +2804,80 @@ def _exdiv_discipline_row(extra) -> str:
     return '<br>'.join(lines)
 
 
+def _live_segment_facts(result: dict) -> dict:
+    """What the forward (live) segment is actually made of.
+
+    A forward record is evidence only if it contains trades.  This measures
+    how many trades the live segment has, where the positions it holds were
+    opened, and whether the cash could have funded another position - so the
+    page can say whether the live numbers are a trade record or a mark to
+    market, instead of leaving the reader to assume the better one.
+    """
+    equity = result.get('equity') or []
+    trades = [t for t in (result.get('trades') or [])
+              if (t.get('date') or '') >= LIVE_START]
+    entries = [t for t in trades if t.get('action') == 'buy']
+    exits = [t for t in trades if t.get('action') == 'sell']
+    held = result.get('positions') or {}
+    opened_before = {k: v for k, v in held.items()
+                     if (v.get('entry_date') or '') < LIVE_START}
+    points = [p for p in equity if (p.get('date') or '') >= LIVE_START]
+    prev = None
+    for p in equity:
+        if (p.get('date') or '') < LIVE_START:
+            prev = p.get('equity')
+    cash = points[-1].get('cash') if points else None
+    budget = (prev * RULES['weight']) if prev is not None else None
+    required = getattr(vc, 'LIVE_SESSIONS_REQUIRED', 20)
+    return {
+        'sessions': len(points),
+        'start_date': LIVE_START,
+        'trades': len(trades),
+        'entries': len(entries),
+        'exits': len(exits),
+        'positions_held': len(held),
+        'positions_opened_before_live': len(opened_before),
+        'position_entry_dates': sorted({str(v.get('entry_date'))
+                                        for v in opened_before.values()}),
+        'max_positions': RULES['max_positions'],
+        'weight': RULES['weight'],
+        'cash': cash,
+        'equity_before_live': prev,
+        'slot_budget': budget,
+        'cash_shortfall': ((budget - cash)
+                            if (budget is not None and cash is not None) else None),
+        'sessions_required': required,
+        'sessions_remaining': max(0, required - len(points)),
+        'state': ('NOT_EVALUABLE' if not trades else 'EVALUABLE'),
+        'reason': ('the live segment has no trades yet - its numbers are a mark to '
+                   'market of positions opened before the segment started'
+                   if not trades else ''),
+    }
+
+
+def _verdict_codes(payload: dict, extra_stats: dict) -> dict:
+    """The machine verdict, computed from the payload and the artifact.
+
+    The codes are the judgement; the page interpolates them.  Nothing here
+    raises on a failing criterion - a criterion that cannot be evaluated is
+    NOT_EVALUABLE and a failing one is FAIL.  Only a broken module is fatal,
+    and that is deliberate: the module is in the certified source set, so a
+    missing one means the release was not built from what was certified.
+    """
+    out = vc.evaluate(payload, extra_stats)
+    out['available'] = True
+    out['source'] = 'scripts/ai_verdict_codes.py'
+    out['artifact_generated_at'] = extra_stats.get('generated_at')
+    out['ledger_nightly_id'] = payload.get('nightly_id')
+    out['ledger_date'] = payload.get('date')
+    # A criterion whose input is missing is a FAIL, not a crash: the state says
+    # so, and the value prints as 'not measured' instead of breaking the page.
+    for verdict in (out.get('verdicts') or {}).values():
+        if verdict.get('value') is None:
+            verdict['value'] = '—'
+    return out
+
+
 def _position_count_facts(extra) -> dict:
     """What the position-count measurement says, derived from the artifact.
 
@@ -2914,6 +3006,100 @@ def _position_count_row(payload) -> str:
                      '持股檔數與曝險都不同，回撤不可直接比較。）'
                      % ('%+.2f 個百分點' % facts['clip_delta_mdd'],
                         '%+.2f 個百分點' % facts['clip_delta_net']))
+    return '<br>'.join(lines)
+
+
+def _live_segment_row(payload) -> str:
+    """What the forward segment is made of: trades, or a mark to market.
+
+    The live numbers on this page look like a forward record.  This row says
+    whether it is one: how many trades the live segment has, where the
+    positions it holds were opened, and whether the cash could have funded
+    another position.  A live segment with no trades cannot be evaluated, and
+    this row says NOT_EVALUABLE rather than leaving the reader to read a
+    mark-to-market number as evidence.
+    """
+    ls = payload.get('live_segment') or {}
+    if not ls:
+        return ('<strong>前瞻 live 段的組成未載入</strong>：'
+                '頁面不引用沒有量過的數字。')
+    lines = []
+    lines.append('前瞻 live 段（%s 起，%s 個交易日）到現在：'
+                 '<strong>%s 筆成交（%s 買、%s 賣）</strong>。'
+                 % (html.escape(str(ls.get('start_date') or '')),
+                    _num(ls.get('sessions')), _num(ls.get('trades')),
+                    _num(ls.get('entries')), _num(ls.get('exits'))))
+    if not ls.get('trades'):
+        lines.append('所以頁面上那組前瞻數字是 <strong>%s 檔既有部位的被動計價</strong>，'
+                     '不是前瞻交易紀錄 → 依第四條量測紀律，這一段的可評估性是 '
+                     '<strong>%s</strong>（不是 PASS）。'
+                     % (_num(ls.get('positions_held')),
+                        html.escape(str(ls.get('state') or ''))))
+    dates = ls.get('position_entry_dates') or []
+    lines.append('帳戶現在的 %s 檔部位全部是 live 段之前進場的（進場日：%s）；'
+                 '現金 %s 買不起第 %s 檔（等權每檔 %s ＝ %s，差 %s）→ '
+                 '在有部位出場之前，帳戶不會再開新倉，這也是這一段沒有交易的原因。'
+                 % (_num(ls.get('positions_held')),
+                    html.escape('、'.join(dates)) if dates else '未載入',
+                    _money(ls.get('cash')), _num(ls.get('max_positions')),
+                    _pct(ls.get('weight')), _money(ls.get('slot_budget')),
+                    _money(ls.get('cash_shortfall'))))
+    lines.append('可評估性：<strong>%s</strong>；還差 %s 個交易日才滿 %s 場'
+                 '（滿 %s 場之前，這一段不能被當成前瞻證據）。'
+                 % (html.escape(str(ls.get('state') or '')),
+                    _num(ls.get('sessions_remaining')),
+                    _num(ls.get('sessions_required')),
+                    _num(ls.get('sessions_required'))))
+    return '<br>'.join(lines)
+
+
+def _verdict_codes_row(payload) -> str:
+    """The machine verdict: PASS / FAIL / NOT_EVALUABLE, generated by the codes.
+
+    Nothing in this row is a hand-written judgement about the codes: every
+    cell is interpolated from `scripts/ai_verdict_codes.py`, so the page
+    cannot describe a criterion as passed while the code says otherwise.  The
+    row also states which data it is about, because a verdict without its
+    date is not a verdict anyone can check.
+    """
+    codes = payload.get('verdict_codes') or {}
+    if not codes.get('available'):
+        return ('<strong>機器裁決未載入</strong>：%s'
+                % html.escape(str(codes.get('reason') or '裁決碼模組不可用')))
+    lines = []
+    lines.append('<strong>真錢門檻的機器裁決</strong>（由 '
+                 '<code>scripts/ai_verdict_codes.py</code> 直接生成）：'
+                 '整體 <strong>%s</strong>。'
+                 % html.escape(str(codes.get('overall') or '')))
+    lines.append('資料時點：ledger nightly_id <code>%s</code>（%s）／'
+                 'artifact generated_at <code>%s</code>。'
+                 % (html.escape(str(codes.get('ledger_nightly_id') or '未載入')),
+                    html.escape(str(codes.get('ledger_date') or '未載入')),
+                    html.escape(str(codes.get('artifact_generated_at') or '未載入'))))
+    rows = ''
+    for code in sorted(codes.get('verdicts') or {}):
+        v = codes['verdicts'][code]
+        state = str(v.get('state') or '')
+        cls = {'PASS': 'ok', 'FAIL': 'bad', 'NOT_EVALUABLE': 'warn'}.get(state, '')
+        value = v.get('value')
+        value_text = '—' if value is None else html.escape(str(value))
+        rows += ('<tr><th class="rowhead">%s</th><td>%s</td>'
+                 '<td class="%s"><strong>%s</strong></td>'
+                 '<td class="num">%s</td><td class="muted">%s</td></tr>'
+                 % (html.escape(str(v.get('code') or '')),
+                    html.escape(str(v.get('name') or '')),
+                    cls, html.escape(state), value_text,
+                    html.escape(str(v.get('decided_by') or ''))))
+    lines.append('<table><thead><tr><th class="rowhead">碼</th><th>準則</th>'
+                 '<th>狀態</th><th>決定它的數字</th><th>來源</th></tr></thead>'
+                 '<tbody>%s</tbody></table>' % rows)
+    integrity = codes.get('integrity') or []
+    ok = sum(1 for c in integrity if c.get('ok'))
+    lines.append('artifact 自我核對 <strong>%s／%s</strong> 通過。'
+                 % (_num(ok), _num(len(integrity))))
+    lines.append('PASS／FAIL／NOT_EVALUABLE 三態照原樣顯示：'
+                 '<strong>NOT_EVALUABLE 是「還不能評估」，不是 PASS</strong>；'
+                 '這一列不取代上面的最終判定文字，兩者是同一件事的兩個讀法。')
     return '<br>'.join(lines)
 
 
@@ -3431,6 +3617,23 @@ def check_page_numbers(payload: dict) -> list[str]:
                 'control_zero_cost_best'):
         required[f'rebalance_evidence.best_looking_cell.{key}'] = rbe_best.get(key)
 
+    # the forward segment and the machine verdict: the page prints both, so
+    # every number behind them has to exist
+    ls = payload.get('live_segment') or {}
+    if ls:
+        for key in ('sessions', 'trades', 'entries', 'exits', 'positions_held',
+                    'positions_opened_before_live', 'max_positions', 'weight',
+                    'cash', 'slot_budget', 'sessions_required',
+                    'sessions_remaining', 'state'):
+            required[f'live_segment.{key}'] = ls.get(key)
+    vcb = payload.get('verdict_codes') or {}
+    if vcb.get('available'):
+        required['verdict_codes.overall'] = vcb.get('overall')
+        for code, v in (vcb.get('verdicts') or {}).items():
+            required[f'verdict_codes.verdicts.{code}.name'] = v.get('name')
+            required[f'verdict_codes.verdicts.{code}.state'] = v.get('state')
+            required[f'verdict_codes.verdicts.{code}.value'] = v.get('value')
+            required[f'verdict_codes.verdicts.{code}.decided_by'] = v.get('decided_by')
     checked = []
     # the price-source counts have to add up to the number of trades: a fill
     # whose source is unaccounted for is a silent hole in the D069 fix
@@ -4110,6 +4313,12 @@ def render_html(payload: dict) -> str:
         + '</td></tr>'
         '<tr><th class="rowhead">21</th><td><strong>部位數</strong>：'
         + _position_count_row(payload)
+        + '</td></tr>'
+        '<tr><th class="rowhead">22</th><td><strong>前瞻 live 段有沒有交易</strong>：'
+        + _live_segment_row(payload)
+        + '</td></tr>'
+        '<tr><th class="rowhead">23</th><td><strong>真錢門檻的機器裁決</strong>：'
+        + _verdict_codes_row(payload)
         + '</td></tr>'
         '</tbody></table></section>')
 
