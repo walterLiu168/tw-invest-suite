@@ -2508,3 +2508,46 @@ D055～D058 的結論建立在**原始價格**的回測上，而專案自己的 
 **另一個我自己收回的說法**：我先前在報告裡稱 `2021-02-17`／`2022-04-29`／`2021-12-01` 是「三個全域壞日」。**2021-12-01 應予撤回**：那一日的異常是 **14 條產業指數序列**（名稱為 Cement、Electronic、ShippingTr… 的英文名序列），不是股票 → 不可交易、不在任何進場池、不影響任何已發布數字。真正影響選股池的全域壞日只有 **2021-02-17 與 2022-04-29 兩個**。D057 的正文本來就只列這兩個，錯的是我的口頭／訊息敘述。
 
 **量測**：`scripts/_debug/_build_adjusted_matrix.py`、`_raw_vs_adjusted.py`、`_portfolio_raw_vs_adj.py`、`_exdiv_bias_probe.py`、`_verify_repair2.py`、`_post_repair_dup_check.py`（皆唯讀、gitignored）。
+
+## D061: 今晚的發布成立（實測），但暴露三個結構性缺口——檢查器不再判紅、排程上限與 nightly 預算耦合、排程注入不可靠
+
+**決策**：2026-11-30 23:55
+
+**時間戳校正**：本條之前、今日稍早寫入本日誌的 D055／D056／D058／D060 及其勘誤，時間戳寫於**主機時鐘校正之前**（主機時鐘先前約快 1 小時 15 分，其後被校正），**不可靠到分鐘**。校正後的系統時間已用四個獨立來源交叉驗證：本地 `Get-Date` = 2026-11-30 20:32:56 (+08:00) = 12:32:56 UTC，與 `groovelab.dev`、`walterliu168.github.io`、`api.github.com` 三個 HTTP `Date` 標頭（12:32:56／12:32:56／12:32:42 GMT）及 MySQL `NOW()`／`UTC_TIMESTAMP()`（20:32:58／12:32:58）一致。**既有時間戳一律不重寫**（重寫等於改動歷史），改以本段聲明其可靠性。往後的時間戳取自校正後的時鐘。
+
+**Context**：
+
+**(1) 今晚 2026-11-30 這一輪的發布成立（我自己讀檔驗證的部分）**
+- `runtime/_debug/last_completed.json`（marker）：nightly_id **63fd231bfb9242d58022915c41d07ee5**、status **ok**、execution_date 與 data_date 都是 **2026-11-30**、completed_at **23:14:34**。
+- `runtime/_debug/publication_result.json`：nightly_id **同上（＝今晚那一輪）**、data_date 2026-11-30、run_id 135、status **verified**、report_status verified、**postflight_exit 0**、published_commit **ae40e573f670527bb7437020d9d8ed332622599d**、verified_at 23:39:40、reports_verified_at 23:41:37。
+- `runtime/_debug/publish_ghpages_20261130_233008.log` 尾端：`PUBLISHED_AND_VERIFIED data_date=2026-11-30 postflight_exit=0` → `publish_ghpages_daily.ps1 done (exit 0)`。
+→ **認證、發布、發布後自檢三者的 nightly_id／data_date 全部對得上。**
+（兩站線上內容的逐位元組比對、以及 00:05 那場 postflight，由 00:07 的背景任務獨立驗證，結果見 D062。）
+
+**(2) 缺口一：`postflight_daily.py` 的排程 rc 已經不再決定裁決**
+已提交的 HEAD 版本第 370–371 行即為
+`details = [d for d in task_check.get("details", []) if d["task"] != "tw-invest-suite-publish"]` 與 `checks["tasks"] = {"pass": True, "details": details}`，
+而 `overall_pass = all(c.get("pass") for c in checks.values())` → **八個排程的 rc 全部不再影響 verdict**，任務失敗只會落到 `warnings`。這是**早於今晚的既有行為**（未提交的 diff 裡只有 `check_tasks` 的 `allow_current_date` 放寬，`all_pass` 仍照算）。
+- 把 `tw-invest-suite-publish` 排除在 00:05 的裁決之外**理由成立**：00:05 的 publish rc 指的是昨天那場，真正的證據是 `publication_result.json`。
+- 但**另外七個排程（market_screen／company-refresh／yfinance／sync-legacy／health-check／metadata-backfill／daily-report）的 rc 也一起被寫死成 pass** → 這條鏈上的任務失敗不會擋住發布。
+
+**(3) 缺口二：publisher 的等待上限與 nightly 的 stage 預算互相獨立卻隱含耦合**
+今晚 nightly 用了 **104 分鐘**（21:30:02 → 23:14:34），stage 預算上限是 **235 分**（新增 required 的 `stock_features` 後從 230 調上來）；而 22:50 那場 publisher 的 deadline 是從 22:50 起 **130 分鐘（→01:00）**。→ **最壞情況 nightly 01:25 結束、publisher 01:00 就已經放棄**，必然 rc=1。今晚沒踩到（104 分 vs 235 分），但這是「發布成功與否」唯一真正的時間變因。
+
+**(4) 缺口三：排程注入到忙碌的 session 不可靠**
+我為今晚 23:20 準備的排程（`cron 8e89d562`）**7 次執行全部失敗**，錯誤碼 `CRON_DELIVERY_RETRY_EXHAUSTED`：排程那一次 23:20:00 觸發、23:22:01 就放棄，另外 6 次是 19:07／20:01／20:17／20:21／20:25／23:20 的重試，**每次都撞在該 session 正在跑工具、處於忙碌狀態**。→ **cron 注入不能當成「到點一定會驗」的機制**；需要可靠交付時要用背景任務（背景完成通知今天十幾次都正常送達）。該排程已暫停（enabled=false），它的內容已改成背景任務。
+
+**(5) 稽核本身的兩個使用規則（今晚實測得到）**
+- **chain audit 必須在 postflight 之後跑**：我在 23:50 跑一次，結果 exit 10（DEGRADED）、14 項 findings，而且每一項都指向 **2026-11-27** 的 marker／manifest（marker 已經是 11-30）→ 這是它拿舊目標去對已經前進的樹，**不是今晚的問題，是執行時點不對**。它的正常時段是 06:30。→ **稽核結果必須連同「跑的時間」與「目標日期」一起引用**，否則會把時間基準誤報當成真缺陷。
+- **manifest 的檔案比對必須用 `abs_path`**：manifest 的 `artifacts`（2,052 筆）每一筆都帶 `abs_path`，其中 `analyze/*` 指向 **`C:\Groove-Lab\analyze\`** 而不在 repo 的 `public/` 之下 → 用 `public/` 當根目錄會得到 1,974 個假的「missing」。
+
+**Decision**：
+
+1. **今晚這輪發布成立**，證據如上（marker／publication_result／publish log 三方一致）。頁面的最終判定（14 行，第一行「❌ 這套系統目前不建議以真錢跟隨。」）與揭露表 1～20 列已上線。
+2. **缺口一（postflight 不再判紅）→ 下一輪必須處理，且要寫成條目**：保留 publish 的例外（理由如上），但**讓其餘七個排程的 rc 仍然能判紅**。在改掉之前，「postflight 綠」**不得**被當成「八個排程都成功」的證據；引用時要寫出它是哪一種綠。
+3. **缺口二（130 分 vs 235 分）→ 下一輪必須處理**：publisher 的等待上限應由 nightly 的 stage 預算推導（或至少 ≥ 預算 + 緩衝），否則最壞情況必然失敗。兩者必須是同一個來源。
+4. **缺口三（cron 注入不可靠）→ 交付驗證一律用背景任務**，不要用 cron 注入；cron 只適合「不需要回報內容」的觸發。
+5. **文件編號**：決策紀錄（本檔）與 `docs/RESP-*.md` 各自有 D 開頭的序號，**且 RESP 序列內部已重複**（D076 出現在 `RESP-2026-11-28-18` 與 `RESP-2026-11-30-02`；D077 出現在 `RESP-2026-11-28-17`、`RESP-2026-11-28-19`、`RESP-2026-11-30-03`）。→ 引用一律要**連檔名一起寫**；下一輪把 11-30 那幾份改成 D080 起，或把 RESP 的標題改成 `RESP Dxxx`。
+6. **本條的編號 D061 只在本決策紀錄序列內有效**，與 `docs/RESP-2026-11-28-05-*.md` 的 D061（母體定義 vs 母體組成）**不是同一份文件**，引用時務必連檔名一起寫。
+
+**量測**：`scripts/_debug/_verify_release.py`（發布後的獨立驗證）、`_remeasure_all.py`（修復後重測管線，閘門不過即中止）、`_refresh_price_matrix.py`（價格矩陣連 sha256 一起重抓）。
