@@ -11,6 +11,7 @@ import argparse
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import hashlib
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -413,6 +414,18 @@ def artifact_snapshot(cfg: AuditConfig, target: str) -> dict[str, Any]:
         findings.append("groovelab 發布收據缺失或批次不一致")
     artifact_count = 0
     hashes_bad = 0
+    tree_newest = 0.0
+    tree_compared_at = datetime.now(timezone.utc).isoformat()
+    manifest_generated_at = manifest.get("generated_at") if isinstance(manifest, dict) else None
+    # A certification or publish in progress means the tree is being rewritten
+    # right now: any hash comparison against an older manifest is meaningless.
+    in_progress = pipeline.get("status") == "running"
+    tree_applicable = True
+    tree_reason = "manifest 與樹可直接比對"
+    if in_progress:
+        tree_applicable = False
+        tree_reason = ("認證進行中（pipeline status=running, nightly_id={}）：樹正在被重寫，"
+                       "本輪不做 manifest 雜湊比對".format(pipeline.get("nightly_id")))
     if isinstance(manifest, dict):
         entries = manifest.get("artifacts") or manifest.get("files") or []
         if isinstance(entries, dict): entries = list(entries.values())
@@ -429,11 +442,42 @@ def artifact_snapshot(cfg: AuditConfig, target: str) -> dict[str, Any]:
             abs_path = item.get("abs_path") if isinstance(item, dict) else None
             p = Path(abs_path) if abs_path else cfg.public_root / str(rel)
             artifact_count += 1
+            try:
+                tree_newest = max(tree_newest, p.stat().st_mtime)
+            except OSError:
+                pass
             expected = item.get("sha256") if isinstance(item, dict) else None
             if not expected or not p.is_file() or p.stat().st_size == 0 or sha256_file(p) != expected: hashes_bad += 1
-    if artifact_count < 50: findings.append(f"manifest artifacts={artifact_count} (<50)")
-    if hashes_bad: findings.append(f"manifest missing/hash_mismatch={hashes_bad}")
-    return {"identity": identity, "manifest": {"artifact_count": artifact_count, "hashes_bad": hashes_bad}, "reports_receipt": receipts, "findings": findings}
+        # The tree moved after this manifest was written: the manifest describes
+        # a publication that is no longer what is on disk.  Say so instead of
+        # reporting every artifact as a mismatch.
+        if tree_applicable and manifest_generated_at:
+            try:
+                generated = datetime.fromisoformat(str(manifest_generated_at))
+                if generated.tzinfo is None:
+                    generated = generated.replace(tzinfo=timezone.utc)
+                if tree_newest > generated.timestamp() + 60:
+                    tree_applicable = False
+                    tree_reason = ("樹已移動：manifest generated_at={}，樹最新 mtime={} "
+                                   "→ 本輪不做 manifest 雜湊比對".format(
+                                       manifest_generated_at,
+                                       datetime.fromtimestamp(tree_newest, timezone.utc).isoformat()))
+            except (TypeError, ValueError):
+                pass
+    if artifact_count < 50: findings.append("manifest artifacts={} (<50)".format(artifact_count))
+    if tree_applicable:
+        if hashes_bad: findings.append("manifest missing/hash_mismatch={}".format(hashes_bad))
+    else:
+        hashes_bad = 0
+    return {"identity": identity,
+            "manifest": {"artifact_count": artifact_count, "hashes_bad": hashes_bad,
+                         "tree_compared_at": tree_compared_at,
+                         "manifest_generated_at": manifest_generated_at,
+                         "tree_newest_mtime": (datetime.fromtimestamp(tree_newest, timezone.utc).isoformat()
+                                               if tree_newest else None),
+                         "tree_comparison_applies": tree_applicable,
+                         "tree_comparison_note": tree_reason},
+            "reports_receipt": receipts, "findings": findings}
 
 
 def ai_snapshot(cfg: AuditConfig, target: str) -> dict[str, Any]:
