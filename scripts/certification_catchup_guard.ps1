@@ -118,6 +118,10 @@ if (Test-Path $markerPath) {
                 -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $publishScript) `
                 -PassThru -WindowStyle Hidden `
                 -RedirectStandardOutput $publishStdout -RedirectStandardError $publishStderr
+            # Cache the handle before the child exits: without it .ExitCode comes
+            # back empty, and an empty exit code compares equal to 0 - a failed
+            # publish would then be reported as a success.
+            $null = $publishProcess.Handle
             $publishDeadline = (Get-Date).AddSeconds($PublishTimeoutSeconds)
             while (-not $publishProcess.HasExited) {
                 if ((Get-Date) -ge $publishDeadline) {
@@ -128,7 +132,12 @@ if (Test-Path $markerPath) {
                 }
                 Start-Sleep -Seconds 10
             }
+            $publishProcess.WaitForExit()
             $publishExit = $publishProcess.ExitCode
+            if ($null -eq $publishExit) {
+                Log 'publish exit code was not readable; treating the run as failed'
+                exit 10
+            }
             Log "publish finished exit=$publishExit stdout=$publishStdout"
             if ($publishExit -eq 0 -and -not (Test-Delivery $target)) {
                 Log 'Publication returned success but delivery evidence remains incomplete'
