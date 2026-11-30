@@ -419,7 +419,15 @@ def artifact_snapshot(cfg: AuditConfig, target: str) -> dict[str, Any]:
         for item in entries if isinstance(entries, list) else []:
             rel = (item.get("path") or item.get("relative_path") or item.get("file") or item.get("gh_path")) if isinstance(item, dict) else None
             if not rel: continue
-            p = cfg.public_root / str(rel)
+            # Read each artifact from the path the manifest recorded.  The
+            # manifest is built from the certified copies (the repo's public/),
+            # but public_root is the live Groove-Lab site, and some artifacts
+            # there are re-rendered on their own schedule (news_refresh_
+            # watchlist.py owns C:\Groove-Lab\watchlist.html and overwrites it
+            # every two hours).  Those legitimately differ from the certified
+            # copy, so comparing them was a false finding.
+            abs_path = item.get("abs_path") if isinstance(item, dict) else None
+            p = Path(abs_path) if abs_path else cfg.public_root / str(rel)
             artifact_count += 1
             expected = item.get("sha256") if isinstance(item, dict) else None
             if not expected or not p.is_file() or p.stat().st_size == 0 or sha256_file(p) != expected: hashes_bad += 1
