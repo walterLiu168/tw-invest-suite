@@ -1,5 +1,12 @@
 # Guard for the independent hourly certification catch-up task.
 # Skip only when the target session, both sites, reports and Telegram agree.
+# The publisher can hang.  On 2026-11-30 09:01 it stayed alive for almost three
+# hours after the release had already been verified, which kept this scheduled
+# task in Running state.  Task Scheduler then refuses to start another
+# instance, so every later hourly catch-up was silently skipped.  Run the
+# publisher as a child process with a hard deadline and kill the whole tree
+# when it overruns.
+param([int]$PublishTimeoutSeconds = 2700)
 $ErrorActionPreference = 'Continue'
 $runtime = 'C:\Users\icemo\.claude\skills\tw-invest-suite\scripts'
 Set-Location $runtime
@@ -100,8 +107,29 @@ if (Test-Path $markerPath) {
                 Log "company refresh failed exit=$LASTEXITCODE"
                 exit $LASTEXITCODE
             }
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $runtime 'publish_verified_sites.ps1')
-            $publishExit = $LASTEXITCODE
+            # Bounded publish.  The publisher has hung before, and a hung publish
+            # blocks every later hourly catch-up, so give it a hard deadline and
+            # kill the tree when it overruns.
+            $publishScript = Join-Path $runtime 'publish_verified_sites.ps1'
+            $publishStamp = Get-Date -Format 'yyyyMMdd_HHmmss'
+            $publishStdout = Join-Path $debug "publish_verified_sites_$publishStamp.stdout.log"
+            $publishStderr = Join-Path $debug "publish_verified_sites_$publishStamp.stderr.log"
+            $publishProcess = Start-Process -FilePath 'powershell.exe' `
+                -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $publishScript) `
+                -PassThru -WindowStyle Hidden `
+                -RedirectStandardOutput $publishStdout -RedirectStandardError $publishStderr
+            $publishDeadline = (Get-Date).AddSeconds($PublishTimeoutSeconds)
+            while (-not $publishProcess.HasExited) {
+                if ((Get-Date) -ge $publishDeadline) {
+                    Log "publish overran $PublishTimeoutSeconds s; killing pid $($publishProcess.Id) with its children"
+                    & taskkill.exe /PID $publishProcess.Id /T /F | Out-Null
+                    Log 'publish killed after timeout; the next hourly catch-up retries'
+                    exit 10
+                }
+                Start-Sleep -Seconds 10
+            }
+            $publishExit = $publishProcess.ExitCode
+            Log "publish finished exit=$publishExit stdout=$publishStdout"
             if ($publishExit -eq 0 -and -not (Test-Delivery $target)) {
                 Log 'Publication returned success but delivery evidence remains incomplete'
                 exit 10

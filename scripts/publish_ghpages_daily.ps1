@@ -16,7 +16,15 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
 Set-Location 'C:\Users\icemo\Projects\tw-invest-suite\scripts'
 $deadline = (Get-Date).AddMinutes($WaitMinutes)
-while ((Get-ScheduledTask -TaskName 'tw-invest-suite-daily-report').State -eq 'Running') {
+# Wait for the nightly whichever task started it.  The scheduled daily-report
+# task is not the only one: the hourly catch-up can start a nightly too, and
+# publishing against a state file that a running nightly is about to replace
+# fails the marker verification for no good reason.
+while ($true) {
+    $scheduledNightlyRunning = (Get-ScheduledTask -TaskName 'tw-invest-suite-daily-report').State -eq 'Running'
+    & C:\Python314\python.exe -c "import sys; from daily_certification_catchup import owner_running; sys.exit(2 if owner_running() else 0)" *> $null
+    $catchupNightlyRunning = ($LASTEXITCODE -eq 2)
+    if (-not $scheduledNightlyRunning -and -not $catchupNightlyRunning) { break }
     if ((Get-Date) -ge $deadline) { Write-Error 'Nightly still running at publish deadline'; exit 1 }
     Start-Sleep -Seconds 15
 }
@@ -47,7 +55,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
 $log = Join-Path $PSScriptRoot "_debug\publish_ghpages_$ts.log"
 $flag = if ($PrepareOnly) { '--prepare-only' } else { '--publish' }
-& C:\Python314\python.exe publish_ghpages.py $flag 2>&1 | Tee-Object -FilePath $log
+& C:\Python314\python.exe -u publish_ghpages.py $flag 2>&1 | Tee-Object -FilePath $log
 $rc = $LASTEXITCODE
 Add-Content -LiteralPath $log -Value "publish_ghpages_daily.ps1 done (exit $rc)" -Encoding UTF8
 exit $rc

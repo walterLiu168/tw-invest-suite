@@ -72,24 +72,60 @@ def artifacts_intact(marker: dict) -> bool:
     return True
 
 
-def certified_for(data_date: str) -> bool:
+def sources_unchanged(marker: dict) -> bool:
+    """Do the certified sources still hash to what the marker recorded?
+
+    A marker whose sources changed no longer certifies the artifacts on disk:
+    the release was produced by different code than the one that is there now.
+    The catch-up has to rebuild instead of trusting it.
+    """
+    recorded = marker.get("source_hashes")
+    if not isinstance(recorded, dict) or not recorded:
+        return False
+    try:
+        return ps.source_hashes() == recorded
+    except (OSError, ValueError):
+        return False
+
+
+def certification_valid(data_date: str) -> bool:
+    """Is there a valid certification for this data date?
+
+    Certification and publication are two different questions.  Answering both
+    with one predicate made the catch-up rebuild the whole nightly every time
+    the release receipt did not match the marker yet.  That happened at 22:30
+    and 23:30 every night, so each night burned two extra 40-minute nightlies
+    and the second one replaced the state that the 22:50 publisher was about
+    to verify - which is why that publisher failed with rc=1.
+    """
     marker = read_json(MARKER)
-    publication = read_json(PUBLICATION)
-    maintenance = read_json(MAINTENANCE)
-    nightly_id = marker.get("nightly_id")
     return bool(
         marker.get("marker_version") == "D056-3"
         and marker.get("status") == "ok"
         and marker.get("data_date") == data_date
-        and nightly_id
-        and publication.get("nightly_id") == nightly_id
+        and marker.get("nightly_id")
+        and ps.maintenance_claim_holds(marker, read_json(MAINTENANCE))
+        and artifacts_intact(marker)
+        and sources_unchanged(marker)
+    )
+
+
+def release_published(marker: dict, data_date: str) -> bool:
+    """Is the certified release already out on both sites?"""
+    publication = read_json(PUBLICATION)
+    return bool(
+        publication.get("nightly_id") == marker.get("nightly_id")
         and publication.get("data_date") == data_date
         and publication.get("status") == "verified"
         and publication.get("report_status") == "verified"
         and publication.get("postflight_exit") == 0
-        and ps.maintenance_claim_holds(marker, maintenance)
-        and artifacts_intact(marker)
     )
+
+
+def certified_for(data_date: str) -> bool:
+    """Strict answer: certified for this date and already published."""
+    marker = read_json(MARKER)
+    return certification_valid(data_date) and release_published(marker, data_date)
 
 
 def owner_running() -> bool:
@@ -123,8 +159,17 @@ def main() -> int:
         result["status"] = "WAITING_FOR_LANDED_SESSION"
         print(json.dumps(result, ensure_ascii=False))
         return 0
-    if certified_for(data_date):
-        result["status"] = "ALREADY_CERTIFIED"
+    if certification_valid(data_date):
+        marker = read_json(MARKER)
+        result["nightly_id"] = marker.get("nightly_id")
+        if release_published(marker, data_date):
+            result["status"] = "ALREADY_CERTIFIED"
+        else:
+            # The certification is good but the release is not out yet.  Do not
+            # rebuild: a fresh nightly would replace the certified marker and
+            # invalidate the artifacts the publisher is about to ship.  The
+            # scheduled publisher and the hourly guard own the publish step.
+            result["status"] = "CERTIFIED_PUBLISH_PENDING"
         print(json.dumps(result, ensure_ascii=False))
         return 0
     if owner_running():
