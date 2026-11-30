@@ -2495,6 +2495,30 @@ def _verdict_lines(account, live, shadow, signal_stats, extra) -> list[dict]:
             % (_num(facts['risk_combinations']),
                _pct(facts['risk_mdd_best']), _pct(facts['risk_mdd_worst']),
                _pct(facts.get('risk_limit')), _pct(facts['risk_mdd_best'])))
+    pcf = _position_count_facts(extra)
+    if pcf.get('rows'):
+        e50 = pcf.get('equal50') or {}
+        n6 = e50.get('N6') or {}
+        n24 = e50.get('N24') or {}
+        if n6.get('net') is not None and n24.get('net') is not None:
+            add('bad',
+                '❌ 部位數不是綁住的那一個：把部位數當成變因的另一組量測'
+                '（部位數 × 持有期 × 曝險，市場風險關閉、生產引擎，%s 組）裡'
+                '有 %s 組的回撤進了 %s 的門檻，但那 %s 組的曝險只有 %s～%s；'
+                '同一個曝險下部位數 6 → 24，回撤 %s → %s、淨報酬 %s → %s。'
+                % (_num(pcf['rows']), _num(pcf['inside_25']),
+                   _pct(POLICIES['AIV1']['mdd_tolerance']),
+                   _num(pcf['inside_25']),
+                   _pct(pcf['inside_25_expo_min']), _pct(pcf['inside_25_expo_max']),
+                   _pct(n6['mdd']), _pct(n24['mdd']),
+                   _pct(n6['net']), _pct(n24['net'])))
+        add('bad',
+            '❌ 沒有任何一組配置通過：%s 組裡修剪後每筆淨報酬為正的有 %s 組、'
+            '每筆中位數為正的有 %s 組；報酬集中在尾端，'
+            '最好的 1%% 交易貢獻 %s～%s 的實現損益。'
+            % (_num(pcf['rows']), _num(pcf['trimmed_positive']),
+               _num(pcf['median_positive']),
+               _pctval(pcf['top1_min']), _pctval(pcf['top1_max'])))
     if facts.get('cost_min_annual') is not None:
         gross = facts.get('gross_edge_annual')
         combos = facts.get('risk_combinations')
@@ -2759,6 +2783,137 @@ def _exdiv_discipline_row(extra) -> str:
                             _spct(benchmark.get('return'))))
         if adjusted.get('reading'):
             lines.append(html.escape(str(adjusted.get('reading'))))
+    return '<br>'.join(lines)
+
+
+def _position_count_facts(extra) -> dict:
+    """What the position-count measurement says, derived from the artifact.
+
+    D056/D058/D065 argued about whether the number of positions is what binds
+    the rule.  The artifact carries every configuration of the grid; this
+    function reads the numbers out of it, so the page interpolates them
+    instead of carrying them.  A grid row that is not there is a missing
+    measurement, not a zero.
+    """
+    pc = (extra or {}).get('position_count') or {}
+    rows = pc.get('grid_rows') or []
+    if not rows:
+        return {}
+    gates = pc.get('gate_counts') or {}
+    inside = [r for r in rows if (r.get('gates') or {}).get('mdd_inside_25')]
+    inside_expo = [r.get('achieved_exposure') for r in inside
+                   if r.get('achieved_exposure') is not None]
+    equal = (pc.get('equal_exposure') or {}).get('E050') or {}
+    exits = pc.get('production_exit_mix') or {}
+    closed = sum(exits.values())
+    dropped = exits.get('dropped_out') or 0
+    extremes = pc.get('extremes') or {}
+    return {
+        'rows': len(rows),
+        'population': pc.get('population') or {},
+        'sessions': pc.get('long_list_sessions'),
+        'long_per_session': pc.get('long_list_per_session'),
+        'inside_25': len(inside),
+        'inside_25_expo_min': min(inside_expo) if inside_expo else None,
+        'inside_25_expo_max': max(inside_expo) if inside_expo else None,
+        'trimmed_positive': gates.get('trimmed_trade_mean_positive'),
+        'median_positive': gates.get('median_trade_positive'),
+        'cagr_beats': gates.get('cagr_beats_savings'),
+        'top1_min': extremes.get('top1_contribution_min'),
+        'top1_max': extremes.get('top1_contribution_max'),
+        'equal50': equal,
+        'exits': exits,
+        'closed': closed,
+        'dropped_out': dropped,
+        'dropped_out_share': (dropped / closed) if closed else None,
+        'measured_at': pc.get('measured_at'),
+        'clip_delta_mdd': ((pc.get('clip_control') or {})
+                            .get('delta_raw_minus_clipped') or {}).get('mdd_pp'),
+        'clip_delta_net': ((pc.get('clip_control') or {})
+                            .get('delta_raw_minus_clipped') or {}).get('net_pp'),
+    }
+
+
+def _position_count_row(payload) -> str:
+    """How many positions to hold, measured at equal exposure.
+
+    The measurement is on the production engine, over the research population,
+    with the realised per-trade distribution attached to every configuration:
+    the fifth measurement rule says a strategy is judged on the returns its
+    own trades realised, not on the equity curve they add up to.
+    """
+    payload = payload or {}
+    extra = payload.get('extra_stats') or {}
+    facts = _position_count_facts(extra)
+    if not facts:
+        return ('<strong>部位數的量測未載入</strong>：頁面不引用沒有量過的數字。')
+    pc = extra.get('position_count') or {}
+    pop = facts.get('population') or {}
+    equal = facts.get('equal50') or {}
+    n6 = equal.get('N6') or {}
+    n12 = equal.get('N12') or {}
+    n24 = equal.get('N24') or {}
+    sig = payload.get('signal_stats') or {}
+    metrics = payload.get('metrics') or {}
+    bar = POLICIES['AIV1']['mdd_tolerance']
+    lines = []
+
+    lines.append('<strong>部位數不是綁住的那一個</strong>'
+                 '（量測於 %s）：生產引擎 <code>src/ai_ledger.py</code> 的 '
+                 '<code>simulate()</code>、研究母體 %s 場（%s～%s）、'
+                 '修復後未截尾的 <code>daily_data2_full</code>、kill switch 關閉；'
+                 '每一組的曝險都是量出來的，不是假設的。'
+                 % (html.escape(str(facts.get('measured_at') or '未載入')),
+                    _num(pop.get('sessions')), html.escape(str(pop.get('first') or '')),
+                    html.escape(str(pop.get('last') or ''))))
+    lines.append('這一列跟上面「部位數 N（規則參數）與它的實測離散度」是兩個不同的量測：'
+                 '那一個問「N 的效果有沒有超過同池隨機對照」，這一個問「同一個曝險下，'
+                 '多持幾檔到底會怎樣」；跟那 16 組的量測也不是同一個網格'
+                 '（那一組把部位數固定在 6），數字不能互相引用。')
+    lines.append('這一列的母體是研究母體（凍結的已發佈精選，%s 場）；'
+                 '頁面上那條帳戶軌的母體是資料庫還留著的 %s 場已發佈場次（%s 起）'
+                 '——兩個母體不同，數字不能互換。'
+                 % (_num(pop.get('sessions')), _num(sig.get('published_sessions')),
+                    html.escape(str(metrics.get('start_date') or ''))))
+    lines.append('已發佈的 long 名單每場只有 <strong>%s 檔</strong>'
+                 '（%s 場全部都是 %s 檔）→ 部位數往上加，沒有新名單可拿。'
+                 % (_num(facts.get('long_per_session')), _num(facts.get('sessions')),
+                    _num(facts.get('long_per_session'))))
+    lines.append('生產規則是「跌出當日已發佈的名單就賣」：這一組的 %s 筆平倉裡，'
+                 '<strong>%s 筆（%s）</strong>是這個原因，'
+                 '所以平均只持有 <strong>%s 檔</strong>。'
+                 % (_num(facts.get('closed')), _num(facts.get('dropped_out')),
+                    _pct(facts.get('dropped_out_share'), 1),
+                    ('%.2f' % n24['avg_positions']) if n24.get('avg_positions') is not None
+                    else '—'))
+    if n6.get('net') is not None and n24.get('net') is not None:
+        expo = [v for v in (n6.get('exposure'), n24.get('exposure')) if v is not None]
+        lines.append('同一個曝險下（%s～%s）比較寬度：部位數 6 → 淨報酬 %s／回撤 %s；'
+                     '部位數 12 → %s／%s；部位數 18（與 24 相同）→ %s／%s。'
+                     % (_pct(min(expo)), _pct(max(expo)),
+                        _pct(n6.get('net')), _pct(n6.get('mdd')),
+                        _pct(n12.get('net')), _pct(n12.get('mdd')),
+                        _pct(n24.get('net')), _pct(n24.get('mdd'))))
+    lines.append('要把回撤壓進 %s 的門檻，只能把曝險降下來：%s 組進得去的配置，'
+                 '曝險只有 %s～%s——那是「少押」，不是「多持幾檔」。'
+                 % (_pct(bar), _num(facts.get('inside_25')),
+                    _pct(facts.get('inside_25_expo_min')),
+                    _pct(facts.get('inside_25_expo_max'))))
+    lines.append('但沒有一組通過第五條紀律：%s 組配置裡，'
+                 '修剪後每筆淨報酬為正的有 <strong>%s 組</strong>、'
+                 '每筆中位數為正的有 <strong>%s 組</strong>。'
+                 % (_num(facts.get('rows')), _num(facts.get('trimmed_positive')),
+                    _num(facts.get('median_positive'))))
+    lines.append('報酬集中在尾端：最好的 1%% 交易貢獻 <strong>%s～%s</strong> 的實現損益'
+                 '（超過 100%% 表示其餘的交易合計是虧的）。'
+                 % (_pctval(facts.get('top1_min')), _pctval(facts.get('top1_max'))))
+    if facts.get('clip_delta_mdd') is not None:
+        lines.append('口徑差異不是價格的問題：同一個引擎、同一條規則、同一個曝險，'
+                     '只把價格換成 ±30%%／日截尾版，回撤只差 %s、淨報酬只差 %s。'
+                     '（另一套掃描用的是自製模擬器，跌出的名單會再留一段才賣，'
+                     '持股檔數與曝險都不同，回撤不可直接比較。）'
+                     % ('%+.2f 個百分點' % facts['clip_delta_mdd'],
+                        '%+.2f 個百分點' % facts['clip_delta_net']))
     return '<br>'.join(lines)
 
 
@@ -3952,6 +4107,9 @@ def render_html(payload: dict) -> str:
         + '</td></tr>'
         '<tr><th class="rowhead">20</th><td><strong>雙價格紀律</strong>：'
         + _exdiv_discipline_row(payload.get('extra_stats') or {})
+        + '</td></tr>'
+        '<tr><th class="rowhead">21</th><td><strong>部位數</strong>：'
+        + _position_count_row(payload)
         + '</td></tr>'
         '</tbody></table></section>')
 
