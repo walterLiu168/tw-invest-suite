@@ -2620,6 +2620,145 @@ def _price_data_row(extra) -> str:
                  '所以第二版只改失敗條件、偵測器不動，兩版數字並列。'
                  % html.escape(str(first.get('verdict') or '未載入')))
     lines.append('價格健全性檢查沒有通過之前，任何前瞻量測都不成立。')
+    unresolved = extra.get('unresolved_outliers') or {}
+    repaired = unresolved.get('repaired_rows') or []
+    if repaired:
+        row = repaired[0]
+        written = unresolved.get('repaired_written') or []
+        derived = next((w for w in written if w.get('kind') == 'derived'), None)
+        derived_text = ''
+        if derived:
+            derived_text = ('；下一列 %s 被污染的 change_pct（%s）重算回 %s'
+                            % (html.escape(str(derived.get('date'))),
+                               _pctval(derived.get('was_change_pct')),
+                               _pctval(derived.get('change_pct'))))
+        holding = unresolved.get('holding_evidence') or {}
+        holding_text = ''
+        if holding:
+            holding_text = ('這一列當時沒有任何部位持有'
+                            '（該檔在假 K 棒前後的最近一次選股是 %s 與 %s，中間沒有部位）'
+                            % (html.escape(str(holding.get('nearest_pick_before')
+                                               or '未載入')),
+                               html.escape(str(holding.get('nearest_pick_after')
+                                               or '未載入'))))
+        lines.append('獨立稽核另外抓到一列單列假 K 棒：<strong>%s %s</strong>'
+                     '（血緣 <code>daily_data</code> 該列 close=NULL、volume=0；'
+                     'FinMind 對該 session 沒有這個代號的列）→ 已寫成「當日無價格」%s。'
+                     '%s所以它<strong>沒有改變任何已發布數字</strong>——修掉的是表裡的錯價，'
+                     '以及它一旦被持有就會造成的假停損。'
+                     % (html.escape(str(row.get('ticker'))),
+                        html.escape(str(row.get('date'))), derived_text, holding_text))
+    remaining = unresolved.get('remaining_rows')
+    if remaining:
+        statuses = unresolved.get('remaining_status') or {}
+        days = unresolved.get('market_rows_per_day') or {}
+        parts = '；'.join('%s %s 筆' % (html.escape(str(k)), _num(v))
+                          for k, v in sorted(statuses.items()))
+        day_text = '；'.join('%s 回應 %s 列' % (html.escape(str(k)), _num(v))
+                             for k, v in sorted(days.items()))
+        lines.append('同一型態還有 <strong>%s 列</strong>沒有被修（%s）：'
+                     'FinMind 對那個 session 有回應整個市場的資料（%s），'
+                     '但沒有這些「代號」的列 → 它們是產業指數名稱或 ETF，'
+                     '不是可交易代號、不在任何進場池、不影響任何已發布數字；'
+                     '它們留在表內未修，因為把它們還原成無價格列會動到板塊頁對這批序列的依賴。'
+                     % (_num(remaining), parts, day_text))
+    return '<br>'.join(lines)
+
+
+def _spct(value, dash='—') -> str:
+    """A signed percentage for the page."""
+    if value is None:
+        return dash
+    return f'{float(value) * 100:+.2f}%'
+
+
+def _pctval(value, dash='—') -> str:
+    """A number that is already a percentage (not a fraction)."""
+    if value is None:
+        return dash
+    return f'{float(value):+.2f}%'
+
+
+def _exdiv_face_row(extra) -> str:
+    """What the unadjusted price series does to the numbers.
+
+    The account's returns are computed on RAW closes
+    (db_client.RETURN_DEFINITION = calendar_day_raw_price_return_v1).  On an
+    ex-rights session the price steps down by the dividend or the split factor,
+    so the series books a loss that never happened - and the rule set stops a
+    position at -12%.  The exposure is measured here, not asserted.
+    """
+    ex = extra.get('exdiv') or {}
+    if not ex:
+        return ('<strong>除權息偏誤的量測未載入</strong>：帳戶的損益與回撤是用未還原權值的'
+                '收盤價計算的，這一點不能省略。')
+    universe = ex.get('long_universe') or {}
+    account = ex.get('account_positions') or {}
+    window = ex.get('live_window') or []
+    lines = []
+    lines.append('<strong>帳戶的損益與回撤同樣是用未還原權值的收盤價計算</strong>'
+                 '（<code>db_client.RETURN_DEFINITION = '
+                 'calendar_day_raw_price_return_v1</code>）：'
+                 '除權息日的價格會跳一個還原因子，這個跳空被當成真實跌幅，'
+                 '可能觸發 −12% 停損。')
+    if account:
+        lines.append('帳戶可交易窗口（%s～%s）：帳戶持有的 %s 檔、%s 筆成交裡，'
+                     '除權息事件是 <strong>%s 筆</strong> → '
+                     '<strong>帳戶這一段的數字沒有被這個偏誤影響</strong>。'
+                     % (html.escape(str(window[0] if len(window) > 0 else '')),
+                        html.escape(str(window[1] if len(window) > 1 else '')),
+                        _num(account.get('positions')), _num(account.get('trades')),
+                        _num(account.get('events'))))
+    if universe:
+        lines.append('研究母體（2020–2026 long-pick）：%s 個除權息事件、%s 檔；'
+                     '其中 <strong>%s 筆</strong>的原始報酬落在 %s%% 停損線之外'
+                     '（合計 %s，最差 %s）→ 每次都是「帳戶其實沒虧錢卻被停損」。'
+                     % (_num(universe.get('events')), _num(universe.get('tickers')),
+                        _num(universe.get('stop_events')),
+                        _num(ex.get('stop_threshold_pct')),
+                        _pctval(universe.get('stop_return_sum_pct')),
+                        _pctval(universe.get('worst_raw_pct'))))
+    return '<br>'.join(lines)
+
+
+def _exdiv_discipline_row(extra) -> str:
+    """The measurement discipline, and the second price series it asks for.
+
+    D060: a price-based performance number has to be reported on both price
+    bases.  The account window has no ex-dividend session at all, so its two
+    series are the same series; the research population has 772 of them, and
+    the second series is D059's independent measurement - quoted here with its
+    source, not recomputed by this page.
+    """
+    ex = extra.get('exdiv') or {}
+    adjusted = ex.get('adjusted_comparison') or {}
+    account = ex.get('account_positions') or {}
+    lines = []
+    lines.append('<strong>量測紀律（D060）</strong>：任何以價格計算的策略績效，'
+                 '必須同時報「原始價格」與「還原權值價格」兩組；只報一組視為未通過。')
+    if account:
+        lines.append('帳戶窗口的兩組相同：除權息事件 %s 筆，沒有要還原的東西。'
+                     % _num(account.get('events')))
+    rows = adjusted.get('rows') or []
+    if rows:
+        lines.append('研究母體的第二組（<strong>%s</strong>，%s）：'
+                     '同一母體、同一規則、同一交易日，只把價格換成前復權；'
+                     '本頁引用該獨立量測，不重算。'
+                     % (html.escape(str(adjusted.get('source') or '未載入')),
+                        html.escape(str(adjusted.get('measured_at') or '未載入'))))
+        for row in rows:
+            lines.append('%s：淨值 原始 %s → 還原權值 %s；'
+                         'MDD 原始 %s → 還原權值 %s。'
+                         % (html.escape(str(row.get('rule') or '')),
+                            _spct(row.get('net_raw')), _spct(row.get('net_adjusted')),
+                            _pct(row.get('mdd_raw')), _pct(row.get('mdd_adjusted'))))
+        benchmark = adjusted.get('benchmark') or {}
+        if benchmark.get('return') is not None:
+            lines.append('%s：%s。'
+                         % (html.escape(str(benchmark.get('label') or '基準')),
+                            _spct(benchmark.get('return'))))
+        if adjusted.get('reading'):
+            lines.append(html.escape(str(adjusted.get('reading'))))
     return '<br>'.join(lines)
 
 
@@ -3807,6 +3946,12 @@ def render_html(payload: dict) -> str:
         + '</td></tr>'
         '<tr><th class="rowhead">18</th><td><strong>歷史價格資料的品質</strong>：'
         + _price_data_row(payload.get('extra_stats') or {})
+        + '</td></tr>'
+        '<tr><th class="rowhead">19</th><td><strong>未還原權值的价格序列</strong>：'
+        + _exdiv_face_row(payload.get('extra_stats') or {})
+        + '</td></tr>'
+        '<tr><th class="rowhead">20</th><td><strong>雙價格紀律</strong>：'
+        + _exdiv_discipline_row(payload.get('extra_stats') or {})
         + '</td></tr>'
         '</tbody></table></section>')
 
