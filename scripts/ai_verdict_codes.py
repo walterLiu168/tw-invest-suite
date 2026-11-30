@@ -35,6 +35,7 @@ LEDGER_PATH = os.path.join(REPO, 'public', 'data', 'ai-ledger.json')
 ARTIFACT_PATH = os.path.join(REPO, 'scripts', 'ai_ledger_extra_stats.json')
 
 LIVE_SESSIONS_REQUIRED = 20
+LIVE_MIN_CLOSED_TRADES = 10
 DEFAULT_MDD_LIMIT = 0.25
 TRADING_DAYS_PER_YEAR = 252
 EPS = 1e-12
@@ -52,6 +53,9 @@ CRITERIA = {
     'G1': ('the forward live sample is long enough',
            '>= %d sessions' % LIVE_SESSIONS_REQUIRED,
            'live_metrics.sessions'),
+    'G1b': ('the forward live sample actually traded',
+            '>= %d closed trades in the live segment' % LIVE_MIN_CLOSED_TRADES,
+            'live_metrics.closed_trades (needs the payload to carry it)'),
     'G2': ('the trimmed exposure-paired excess is positive',
            '> 0',
            'live_rule_tail_test.trimmed_mean_twii (20d, TAIEX)'),
@@ -147,6 +151,25 @@ def evaluate(ledger, artifact):
     sample_long_enough = (live_sessions or 0) >= LIVE_SESSIONS_REQUIRED
     put('G1', PASS if sample_long_enough else FAIL, live_sessions,
         'the live segment started %s' % ledger.get('live_start'))
+
+    # G1b - a long run of sessions in which the account never traded is not
+    # evidence of anything, so the gate also needs the forward segment to have
+    # closed trades.  If the published payload does not carry that count, the
+    # criterion is NOT_EVALUABLE: we cannot tell "did not trade" from
+    # "not reported".
+    closed = None
+    for key in ('closed_trades', 'trades', 'sells'):
+        v = live.get(key)
+        if isinstance(v, int):
+            closed = v
+            break
+    if closed is None:
+        put('G1b', NOT_EVALUABLE, None,
+            'the published payload does not carry the live segment\'s trade count, so '
+            '"did not trade" and "not reported" cannot be told apart')
+    else:
+        put('G1b', PASS if closed >= LIVE_MIN_CLOSED_TRADES else FAIL, closed,
+            'the live segment has %d closed trades' % closed)
 
     trimmed = lr.get('trimmed_mean_twii')
     put('G2', PASS if (trimmed or 0) > EPS else FAIL, trimmed,
