@@ -19,20 +19,29 @@ D064 在決策日誌裡宣稱了一件事：**策略在 2022 年的虧損，跟�
 
 ## 2. 重現方法（可重跑的步驟）
 
-1. 複製協調者的 `scripts/_debug/_realised_trade_test.py`（7,963 bytes，2026-12-01 00:03）。
+1. **第一版（v1）**：複製協調者的 `scripts/_debug/_realised_trade_test.py`（7,963 bytes，2026-12-01 00:03）。
    唯一的改動是**輸出路徑**：把寫死的 `scripts/_debug/_realised_trade_test.json`
    換成自己目錄下的 `_d064_repro/_realised_trade_test.json`。
    改動前用 `text.count(old) == 1` 斷言錨點只出現一次，錨點移動就直接失敗。
    **協調者的結果檔沒有被覆蓋、沒有被刪除、沒有被改動。**
-2. 用環境變數 `PRICE_MATRIX` 分別指向兩個價格集，各跑一次完整測試：
+2. **第二版（v2，2026-12-01 05:00 之後）**：協調者在上游修掉了那個缺陷——
+   輸出路徑改由環境變數 `RESULT_OUT` 指定，**而且每個結果集都會記下自己用的價格集
+   sha256 與截尾值**。於是重現不必再改檔案，可以**原封不動**跑上游腳本，
+   結果檔自己帶著指紋（自我證明）。
+   本輪用 v2 再跑一次，並且**直接斷言 artifact 裡已發布的每個數字都被重現**。
+3. 兩次都用環境變數 `PRICE_MATRIX` 分別指向兩個價格集，各跑一次完整測試：
    - raw：`scripts/_debug/_price_matrix.json`（sha256 `f0a6abd164d19e9c6b39f1e3ee880e1bf17e40ade3f32e94fec1804be4afc3ef`，
-     271 檔／446,513 列／2020-01-02～2026-11-30，寫入時間 2026-11-30T23:50:23）
+     9,183,513 bytes，271 檔／446,513 列／2020-01-02～2026-11-30，寫入時間 2026-11-30T23:50:23）
    - adjusted：`scripts/_debug/_price_matrix_adj.json`（由上表加上 `is_ex_div`／`ref_price` 前復權推導，
+     sha256 `74d1d1d217b7f6d9c673ce7a3907aeff95e837fdfb2f516245987c0cf9c951bb`、11,131,151 bytes，
      772 個除權事件、154,367 列被調整）
-3. 兩次輸出各自存檔（`_realised_trade_test_raw.json`／`_realised_trade_test_adjusted.json`），
-   再印出並排比較。
+4. 兩次輸出各自存檔（`_realised_trade_test_raw.json`／`_realised_trade_test_adjusted.json`），
+   再印出並排比較；v2 另加一步：把結果與 `scripts/ai_ledger_extra_stats.json` 裡
+   `exdiv_adjusted_check.rows` 的已發布數字逐欄比對，不符就讓腳本失敗。
 
-腳本本體：`workspace/_repro_d064.py`（`scripts/_debug/` 依專案慣例不版控，所以可重現性由本文件承擔）。
+腳本本體：`workspace/_repro_d064.py`（v1，改輸出路徑）與 `workspace/_repro_d064_v2.py`
+（v2，不改上游腳本，只設環境變數並對 artifact 做交叉斷言）。
+`scripts/_debug/` 依專案慣例不版控，所以可重現性由本文件承擔。
 
 ## 3. 結果（每筆交易的實現報酬，修剪尾端後）
 
@@ -46,6 +55,31 @@ D064 在決策日誌裡宣稱了一件事：**策略在 2022 年的虧損，跟�
 
 **逐位比對結果**：五個組合、每一欄（修剪均值、t、中位數、2022、前 1% 貢獻、逐年數字）都與決策日誌 D064 的表格完全相符。
 沒有任何一格需要修正。
+
+### v2：用未修改的上游腳本重跑，並對已發布數字做交叉斷言
+
+用修好的上游腳本（不複製、不改檔，只設 `PRICE_MATRIX` 與 `RESULT_OUT`）再跑一次，
+每個結果檔自己帶著價格集指紋：
+
+| 結果檔 | 腳本自記的價格集 | sha256 | bytes | 截尾 |
+|---|---|---|---|---|
+| raw | `_price_matrix.json` | `f0a6abd1…afc3ef` | 9,183,513 | 0.3 |
+| adjusted | `_price_matrix_adj.json` | `74d1d1d2…c951bb` | 11,131,151 | 0.3 |
+
+交叉斷言（`_repro_d064_v2.py`）把 v2 的結果逐欄比對
+`scripts/ai_ledger_extra_stats.json` → `exdiv_adjusted_check.rows` 裡**已發布的數字**：
+
+```
+every published number in exdiv_adjusted_check is reproduced exactly
+(5 configs x 11 numbers)
+```
+
+→ **artifact 裡那 55 個數字（5 組 × 11 欄）在未修改的上游腳本下全部重現**，
+連同三個結論性判斷也重現：除權偏誤 +0.1283pp／筆、還原權值後 2022 仍為負（True）、
+修剪後 t 值無一顯著（False）。
+
+這一版的價值不是數字不同（數字相同），而是**方法更強**：
+結果檔自帶輸入的 sha256 → 每一欄都能追回自己的輸入，不靠「誰記得那是哪一次跑的」。
 
 ### 由這張表量出來的兩件事
 
@@ -75,9 +109,12 @@ D064 在決策日誌裡宣稱了一件事：**策略在 2022 年的虧損，跟�
   再印一份模擬器數字上去，只會多一組看起來比較正面的數字，卻換不到更嚴格的證據。
 - 被否掉的選項：把 D064 數字直接印成頁面的第 24 列。理由如上（不是同一個引擎、不是同一個母體）。
 
-**但它不消失**：整組數字（含兩個價格集的 sha256／列數／除權事件數、每個組合的逐年報酬、
-以及 `exdiv_bias_value_per_trade_pp: 0.1283`）寫進 `scripts/ai_ledger_extra_stats.json`
-的 `exdiv_adjusted_check` 區塊，會隨 payload 一起發布到 `public/data/ai-ledger.json`，可被稽核。
+**但它不消失**：整組數字（含兩個價格集的檔名／列數／除權事件數、raw 價格集的 sha256、
+每個組合的逐年報酬、以及 `exdiv_bias_value_per_trade_pp: 0.1283`）寫進
+`scripts/ai_ledger_extra_stats.json` 的 `exdiv_adjusted_check` 區塊，
+會隨 payload 一起發布到 `public/data/ai-ledger.json`，可被稽核。
+**還原權值價格集的 sha256（`74d1d1d2…c951bb`）目前只在本文件 §2 記錄，沒有進 artifact**——
+理由見 §6 第 4 點。
 
 ## 6. 限制（這份文件自己承認的）
 
@@ -88,11 +125,23 @@ D064 在決策日誌裡宣稱了一件事：**策略在 2022 年的虧損，跟�
    沒有處理其他除權息類型（如現金增資、減資）的完整還原。
 3. 筆數在兩組之間不完全相同（N=6、N=12 的組合有 1～8 筆差異，N=24 兩組相同），
    這是持有期跨過除權日時記錄方式不同造成的，不是資料缺漏，但代表兩欄不是嚴格同一母體。
+4. **artifact 的 `price_set_adjusted` 區塊沒有記 sha256**（只有 `price_set_raw` 有）。
+   補上它是一行的事，但這份文件寫成的當下 **05:00 那場 nightly 已經起跑**，
+   而 `scripts/ai_ledger_extra_stats.json` 是那次建置會讀的檔案——
+   在認證中的建置進行期間改它，是我自己這幾輪一直遵守的紅線（`finalize_inputs`／`complete`
+   都比對來源雜湊）。→ 這個 sha256 先記在本文件 §2，不動 artifact；
+   要讓它進已發布的 JSON，得等下一場不讀這個檔案的時機。
 
 ---
 
 **可重跑指令**（工作區）：
 ```
-C:\Python314\python.exe -X utf8 "<workspace>\ _repro_d064.py"
-C:\Python314\python.exe -X utf8 "<workspace>\ _build_exdiv_adjusted_block.py"
+# v1：複製上游腳本、只改輸出路徑（上游那時還沒有 RESULT_OUT）
+C:\Python314\python.exe -X utf8 "<workspace>\_repro_d064.py"
+
+# v2：不改上游腳本，只設環境變數；並對 artifact 的已發布數字做交叉斷言
+C:\Python314\python.exe -X utf8 "<workspace>\_repro_d064_v2.py"
+
+# 重建 artifact 的 exdiv_adjusted_check 區塊
+C:\Python314\python.exe -X utf8 "<workspace>\_build_exdiv_adjusted_block.py"
 ```
