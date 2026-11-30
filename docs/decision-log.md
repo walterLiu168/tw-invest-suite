@@ -1974,3 +1974,38 @@ BROAD-POOL `CLEAN - price only`、池中位 385 檔、300 萬、零股；市場�
 
 **驗證**: `docs/RESP-2026-11-30-02-four-defects-fixed.md`、線上 `data/ai-ledger.json`、
 `public/data/ai-ledger-history/`、commit `982159959`（四個缺陷修完並重新認證）
+
+## D049: 線上兩站一致性已驗（11-27 認證）；稽核的 1,162 mismatch 是時間基準誤報，但暴露一條硬規則
+
+**日期**：2026-11-30
+
+**Context**:
+2026-11-30 12:23 的 chain audit 冒出兩個新 finding：
+`manifest missing/hash_mismatch=1162` ＋
+`remote https://walterliu168.github.io/.../publish_manifest_2026-11-27.json=mismatch`。
+我隨後做了獨立唯讀比對：
+
+| 檢查 | 結果 |
+|---|---|
+| `groovelab.dev/data/ai-ledger.json` | date 2026-11-27、nightly `cc5d0a61…`、AIV2、BENCH-v2 ✅ |
+| `walterliu168.github.io/.../publish_manifest_2026-11-27.json` | 同一 nightly、同一 `generated_at 2026-11-30T09:01:37.801180` ✅ |
+| manifest 記錄的 sha256 vs `repo/public/` 實際 sha256（ai-ledger.json／ai-ledger.html／danger.json／danger.html／chips.json） | **全部一致** ✅ |
+| `repo/public/ai-ledger.json` 的 mtime | **2026-11-30 12:11:07**（manifest 09:01:42 之後被重寫過） |
+| `C:\Groove-Lab\watchlist.html` | 與 manifest 記錄**不一致**，且不在 manifest 的 artifacts 清單裡 |
+
+**Decision**:
+1. **線上兩站目前服務同一份 11-27 認證，沒有分歧**（已用兩邊的 manifest 與線上資料交叉驗過）。
+2. 那兩個 finding 屬「**拿 point-in-time manifest 去對一棵正在移動的樹**」的時間基準誤報
+   （D059／D-C 同類問題第二次出現）→ **稽核的比較基準要修成機制**：
+   - 只在**沒有認證／發布正在進行**時才做樹比對；
+   - 輸出時把「樹比對的時間戳」與 manifest 的 `generated_at` 一起列出，
+     兩者相差超過一個週期就標註「**樹已移動、比對不適用**」，而不是報 mismatch。
+3. **硬規則：已發布的樹只能由 nightly 的認證 run 寫入**；任何手動或驗證用 render 只能寫暫存目錄。
+   → 12:11:07 那次寫入 `repo/public/` 的來源必須查明並記錄（若非 nightly，該 render 流程要改）。
+4. `C:\Groove-Lab\watchlist.html` 判定為舊機制殘檔 → 必須確認它**不在發布集合內**並清除，
+   以免未來某一版 publish 從整個 Groove-Lab 目錄複製時把它帶上去。
+5. **「兩站服務同一份認證」列為發布前的硬條件**：發布前必須驗證線上 manifest 的
+   `nightly_id` 與 `generated_at` 與本次認證相同；不相同就不得發布（或先撤下）。
+
+**驗證**（皆唯讀）：線上兩站 manifest／`data/ai-ledger.json`；`public/data/publish_manifest_2026-11-27.json`；
+`repo/public/` 與 `C:\Groove-Lab\` 的逐檔 sha256 比對
