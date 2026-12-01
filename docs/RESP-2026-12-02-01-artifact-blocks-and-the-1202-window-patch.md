@@ -89,10 +89,13 @@ publisher_deadline = min( nightly_start + stage_budget + buffer,
 
 1. **抓之前先確認這一份 release 已 verified**：`publication_result.json` 的 `nightly_id` 要等於頁面 payload 的 `nightly_id`，且 `status`／`report_status` 都是 `verified`、`postflight_exit == 0`，否則先等（預設 30 分鐘，每 15 秒輪詢）而不是去比對兩個站。
 2. **兩站不一致等 60 秒重抓一次**：兩個站是逐一上傳的，短時間內位元組不同是正常的；不一致時重抓一次，仍不一致才判紅。
-3. **重建中不算紅燈**（與協調者的修法同一個道理）：先讀鏈的狀態（`pipeline_run.json` status=running → 重建在跑；`daily_certification_catchup.py --check-only` → `READY_FOR_CATCHUP` → 重建待跑）。**重建會按設計換掉認證 marker 與發布收據**，所以那個窗內認證類的檢查一律 **NOT_EVALUABLE（INFO），不是 FAIL**；兩個站之間是否逐位相同仍然是真檢查（本機 `public/` 正在被重寫，那只是第三個聲音）。
+3. **重建中不算紅燈**（與協調者的修法同一個道理）：先讀鏈的狀態（`pipeline_run.json` status=running → 重建在跑；`daily_certification_catchup.py --check-only` → `READY_FOR_CATCHUP` → 重建待跑）。**重建會按設計換掉認證 marker 與發布收據**，所以那個窗內認證類的檢查一律 **NOT_EVALUABLE（INFO），不是 FAIL**；**兩個站之間是否逐位相同仍是真檢查**（本機 `public/` 正在被重寫，那只是第三個聲音）；**認證 marker 與頁面是不是同一晚**也是重建窗內降級、其餘時候照判的真檢查。
 
-實測一（今晚已發布的版本，認證有效）：receipt 閘門通過、兩站 content_match=True、19 個斷裂數字樣式與 329 個欄位全過、**PROBLEMS 空**。
+實測一（今晚已發布的版本，認證有效）：receipt 閘門通過、兩站 content_match=True、marker 與頁面同夜（`5717a3f09153`）、19 個斷裂數字樣式與 329 個欄位全過、**PROBLEMS 空**。
 實測二（認證正過期、catch-up 待跑）：鏈狀態 `REBUILD_PENDING` → 收據不判、**PROBLEMS 空、exit=0**（不再假紅）。
+兩站不一致時的重抓等待＝90 秒（與協調者一致；publish 鏈是三步串行，第二站慢約 1 分鐘）。
+
+**兩站各層的位元組（12-02 00:56 實測）**：`data/ai-ledger.json` 兩站**逐位相同**（86a37d36f998f8e0、424,965 bytes）；`ai-ledger.html` 兩站剝掉 Cloudflare 注入後相同（299524e402f21dd4，groovelab 注入 367 bytes）。協調者的驗收比 payload，我的比 HTML，兩層都對。
 
 ## 4.1 協調者在本輪做的兩件事（與我的窗口的關係）
 
