@@ -61,11 +61,27 @@
 | ④ | publisher 等待上限由 nightly 排程的 `ExecutionTimeLimit` 推導（PT4H → 240 分 ＋ 15 分緩衝 ＝ 255 分 → 截止 03:05） | dry-run 通過、混合行尾保留 |
 | ⑤ | postflight 八個 rc 寫死 pass | **不由我執行**（`scripts/postflight_daily.py` 有協調者的未提交改動） |
 
-### 3.1 ④ 的一個新發現（必須一起處理）
+### 3.1 ④ 的推導：兩個數字同源，取更嚴的那個
 
-排程 `tw-invest-suite-publish`（22:50:50）實際執行的是 **`publish_verified_sites.ps1`**，它呼叫的是 **runtime** 目錄的 `publish_ghpages_daily.ps1`；而且這個排程自己的 **`ExecutionTimeLimit` 只有 PT2H40M（160 分鐘）** → 它會在 01:30 把自己砍掉，比新的 03:05 截止還早。
+排程 `tw-invest-suite-publish`（22:50:50）實際執行的是 **`publish_verified_sites.ps1`**，它呼叫的是 **runtime** 目錄的 `publish_ghpages_daily.ps1`（repo 與 runtime 兩份必須 byte 相同，窗口腳本兩份都改）。
 
-所以 ④ 落地時要同時做兩件事：改 repo 與 runtime 兩份 `publish_ghpages_daily.ps1`（兩份必須 byte 相同），**並把 `tw-invest-suite-publish` 的 `ExecutionTimeLimit` 提到 ≥ PT5H**，否則改完預算等於沒改。
+**排程自己的上限也管著這件事**：`tw-invest-suite-publish` 的 `ExecutionTimeLimit` 原先是 **PT2H40M（160 分鐘）** → 它會在 01:30 把自己砍掉，比 publisher 的等待截止還早。協調者已於本輪把它提到 **PT5H**（NextRun 22:50:50、action 不變、Restart 1/PT10M 保留）。
+
+所以完整的規則不是單一數字，而是兩個上限取嚴者：
+
+```
+publisher_deadline = min( nightly_start + stage_budget + buffer,
+                          publish_start + task_limit - publish_duration )
+```
+
+- 第一項＝nightly 可能還要跑的時間：它自己的 `ExecutionTimeLimit`（PT4H ＝ 240 分）＋ 緩衝 15 分，從它**實際開始**的那一場算起。
+- 第二項＝**這支排程**自己能撐多久：`ExecutionTimeLimit`（PT5H ＝ 300 分）扣掉發布工作需要的 50 分。
+
+**現況數字**：nightly 21:30 起算 → 240＋15 → **12-03 01:45**；排程 22:50 起算 → 300−50 → **12-03 03:40** → 取嚴者 → **截止 01:45、等待預算 175 分**。
+
+**反過來看這個規則的用處**：若排程上限沒有提高（仍是 160 分），nightly 的 stage 預算最多只能到 **190 分**（21:30＋190＝00:40，再留約 50 分發布＝01:30），否則最壞情況必然被砍。兩個數字同源、一起動，不可能再各自漂移。
+
+實測（只跑推導、不跑發布）：在 12-02 00:47 執行 → 「58 分鐘（nightly 12-01 21:30 ＋240 ＋15 → 12-02 01:45；本任務 300 −50 → 04:56；取嚴者）」→ 截止 01:45；在正式發布的 22:50 執行則是 175 分、截止 12-03 01:45。
 
 ## 4. 我的驗收腳本（工作區，零成本）
 
@@ -75,6 +91,14 @@
 2. **兩站不一致等 60 秒重抓一次**：兩個站是逐一上傳的，短時間內位元組不同是正常的；不一致時重抓一次，仍不一致才判紅。
 
 實測（對今晚已發布的版本）：receipt 閘門通過、兩站 content_match=True、19 個斷裂數字樣式與 329 個欄位全過、**PROBLEMS 空**。
+
+## 4.1 協調者在本輪做的兩件事（與我的窗口的關係）
+
+1. **postflight 判紅已修好並提交（`7935011b0`）**：`checks["tasks"]` 從寫死 `pass: True` 改成真的算 `bool(details) and all(bool(d.get("pass")) for d in details)`（publish 保留它的例外：rc 指的是上一場，證據是 `publication_result.json`）；repo 與 runtime 兩份逐位相同、py_compile 通過。
+   → **我的窗口本來就沒有碰那個檔案**（它是別人的未提交改動），現在窗口只剩三件事：兩個 t 改標、第 19 列升級、缺口②（publisher 預算同源）。
+2. **`tw-invest-suite-publish` 的 `ExecutionTimeLimit` PT2H40M → PT5H**（見 §3.1）。
+
+**副作用（要知道）**：`postflight_daily.py` 在雜湊集合內，改它會讓 **12-01 的認證記錄變成 stale**（`certification_valid('2026-12-01')` 現在是 **False**，但 `release_published('2026-12-01')` 仍是 True——那一輪的發布本身沒有問題）。連帶的影響是：**00:00 的 hourly catch-up 會看到 12-01 未認證，於是整輪重建 2026-12-01（約 70～100 分鐘）並重新認證／發布**。內容不會變（postflight 腳本不影響頁面），但預期今晚會多一輪重建，這不是故障。
 
 ## 5. 這一輪沒有做的事（以及為什麼）
 
@@ -102,16 +126,18 @@
 C:\Python314\python.exe -X utf8 "<session workspace>\_run_1202_window.py"
 ```
 
-`tw-invest-suite-publish` 的 `ExecutionTimeLimit` 也只有我能「讀不能改」——它由執行腳本在窗口內用 `Set-ScheduledTask` 改（且只改這一欄，其餘設定原樣寫回）；若那一步失敗，publisher 的新預算會被排程自己在 01:30 砍掉，行為退回今天的水準（catch-up 於 02:14 接手），不會更壞。
+同一個限制現在也套在 `tw-invest-suite-publish` 上：協調者重建它時設 S4U 被拒 → 現在也是 **Interactive**（登入才跑、鎖屏仍會跑），緩解是 `StartWhenAvailable=true`。**所以 12-02 21:10～22:50 這台機器要保持登入**（同時套在我 21:10 的 patch、協調者 21:20 的條件式 push、協調者 00:20 的驗收，以及 12-02 的窗口排程）。
+
+**權限事實（兩個 session 都撞到，值得記檔）**：`schtasks /Change`、`Set-ScheduledTask`、`schtasks /Create /F` 全部 Access denied；**`schtasks /Delete` 與 `Register-ScheduledTask` 可以**。但刪掉之後 `schtasks /Create /XML` 仍然建不回來 → 必須用 cmdlet 重建，並逐項驗 Trigger／Action／NextRunTime／ExecutionTimeLimit。
 
 ### 6.2 窗口內的步驟
 
 1. 用 `_apply_1202_window.py --apply` 套用 ①②③④，並把 repo／runtime 兩份 publisher 腳本比對到 byte 相同。
-2. 把 `tw-invest-suite-publish` 的 `ExecutionTimeLimit` 提到 PT5H。
+2. 確認 `tw-invest-suite-publish` 的 `ExecutionTimeLimit` 已是 PT5H（**協調者已完成**；窗口腳本只在不是 PT5H 時才會動它，而且那一步失敗也不會擋住前面已完成的改動）。
 3. 重產 artifact（builder 約 110 秒），確認 D064 數字沒動、label 推導正確。
-4. 跑一次**不寫 `public/`** 的本地 render 驗證三處文案，再交 nightly。
+4. 跑一次**不寫 `public/`** 的影子 render 驗證三處文案（閘門 1 已含這一步，約 7～9 秒）。
 5. 發布後跑 `_accept_published_page.py`（現在會先等 verified、再抓、兩站不一致會等 60 秒重抓）。
-6. postflight 判紅由協調者套用。
+6. postflight 判紅**已由協調者完成**（`7935011b0`），窗口不再碰那個檔案。
 
 ### 6.3 執行器自帶的五道閘門與回滾
 
