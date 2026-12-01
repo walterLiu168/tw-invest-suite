@@ -3464,3 +3464,10 @@ peer 的 apply 腳本 `--emit` 出來的位元組 sha，與影子 render 實際�
 - repo 的 `scripts/X` → runtime 的 `RUNTIME\X`（**扁平，沒有 `scripts/` 前綴**）；
 - repo 的 `src/X` → **只存在於 repo**（runtime 沒有 `src/` 目錄，`REPO_SOURCE_FILES` 是對 repo 取的）。
 → 所以 `src/ai_ledger.py` 只查 repo 一份、`scripts/publish_ghpages_daily.ps1` 查 repo ＋ runtime 兩份（共 3 項，不是 4 項）。runtime 的 publisher 現況 sha ＝ `ec954eb9…`（＝套用前值）→ 與 repo 同步 ✓。
+
+**勘誤之二（2026-12-02 03:20）：手抄 sha 一定會出錯 → 一律讓腳本自己算。**
+把 peer 訊息裡的 sha 抄進腳本後，publisher 的「套用前」值被判 FAIL → 追下去發現**抄少了一個字**（`…d04efc418…` vs 實際 `…d04efcf418…`），而 peer 訊息裡那個值同樣是 63 字（少字）→ **手抄就是錯的來源**。改成：
+- 引擎的「套用後」值 ＝ 由 peer's patched 副本 `scripts/_debug/_shadow_ai_ledger_patched.py` **現算**（那份就是它 render 與套用的位元組）；
+- 引擎的「套用前」值 ＝ **認證 marker 的 `source_hashes`** 現算；
+- publisher 的「套用前」值 ＝ 同樣取自 marker；「已套用」＝ **repo 與 runtime 兩份逐位相同 且 已不同於認證值**；
+→ **不再有任何手抄的雜湊值**。同理，push 的守門也改成內容守門（引擎＝patched 副本的 sha；publisher＝兩份一致且已改變），而不是路徑白名單。
