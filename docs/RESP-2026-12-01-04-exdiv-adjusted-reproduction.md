@@ -39,9 +39,10 @@ D064 在決策日誌裡宣稱了一件事：**策略在 2022 年的虧損，跟�
    再印出並排比較；v2 另加一步：把結果與 `scripts/ai_ledger_extra_stats.json` 裡
    `exdiv_adjusted_check.rows` 的已發布數字逐欄比對，不符就讓腳本失敗。
 
-腳本本體：`workspace/_repro_d064.py`（v1，改輸出路徑）與 `workspace/_repro_d064_v2.py`
-（v2，不改上游腳本，只設環境變數並對 artifact 做交叉斷言）。
-`scripts/_debug/` 依專案慣例不版控，所以可重現性由本文件承擔。
+腳本本體：`scripts/build_ai_ledger_extra_stats.py`（repo 內版控，唯一寫 artifact 的腳本；
+它會自己用 `PRICE_MATRIX`／`RESULT_OUT` 跑上游 `_realised_trade_test.py` 兩次，
+所以不需要先跑別的腳本）。`scripts/_debug/` 依專案慣例不版控，所以價格矩陣與上游腳本不在 repo 裡，
+可重現性由本文件承擔。
 
 ## 3. 結果（每筆交易的實現報酬，修剪尾端後）
 
@@ -109,12 +110,16 @@ every published number in exdiv_adjusted_check is reproduced exactly
   再印一份模擬器數字上去，只會多一組看起來比較正面的數字，卻換不到更嚴格的證據。
 - 被否掉的選項：把 D064 數字直接印成頁面的第 24 列。理由如上（不是同一個引擎、不是同一個母體）。
 
-**但它不消失**：整組數字（含兩個價格集的檔名／列數／除權事件數、raw 價格集的 sha256、
-每個組合的逐年報酬、以及 `exdiv_bias_value_per_trade_pp: 0.1283`）寫進
-`scripts/ai_ledger_extra_stats.json` 的 `exdiv_adjusted_check` 區塊，
-會隨 payload 一起發布到 `public/data/ai-ledger.json`，可被稽核。
-**還原權值價格集的 sha256（`74d1d1d2…c951bb`）目前只在本文件 §2 記錄，沒有進 artifact**——
-理由見 §6 第 4 點。
+**但它不消失**：整組數字（含兩個價格集的檔名／sha256／列數／除權事件數、每個組合的逐年報酬、
+以及 `exdiv_bias_value_per_trade_pp: 0.1283`）寫進 `scripts/ai_ledger_extra_stats.json`
+的 `exdiv_adjusted_check` 區塊，會隨 payload 一起發布到 `public/data/ai-ledger.json`，可被稽核。
+
+**2026-12-01 06:27 追加**：這組數字現在由 **`scripts/build_ai_ledger_extra_stats.py`** 產生
+（repo 內版控），該腳本同時把 artifact 的頂層 `generated_at` 設成這次量測的時間、
+把 `label` 推導成 `post_repair+position_count+exdiv_adjusted`，
+並且**在寫完後自我斷言**：`generated_at` 不得早於 artifact 內任何時間戳、
+`label` 必須等於推導值、已發布的 `rows`／`headline` 不得被靜默改動。
+→ 見 §6 第 4 點。
 
 ## 6. 限制（這份文件自己承認的）
 
@@ -125,23 +130,28 @@ every published number in exdiv_adjusted_check is reproduced exactly
    沒有處理其他除權息類型（如現金增資、減資）的完整還原。
 3. 筆數在兩組之間不完全相同（N=6、N=12 的組合有 1～8 筆差異，N=24 兩組相同），
    這是持有期跨過除權日時記錄方式不同造成的，不是資料缺漏，但代表兩欄不是嚴格同一母體。
-4. **artifact 的 `price_set_adjusted` 區塊沒有記 sha256**（只有 `price_set_raw` 有）。
-   補上它是一行的事，但這份文件寫成的當下 **05:00 那場 nightly 已經起跑**，
-   而 `scripts/ai_ledger_extra_stats.json` 是那次建置會讀的檔案——
-   在認證中的建置進行期間改它，是我自己這幾輪一直遵守的紅線（`finalize_inputs`／`complete`
-   都比對來源雜湊）。→ 這個 sha256 先記在本文件 §2，不動 artifact；
-   要讓它進已發布的 JSON，得等下一場不讀這個檔案的時機。
+4. **artifact 的頂層時間戳曾經比它 newest 的內容還舊**（`generated_at` 04:09 vs
+   `exdiv_adjusted_check.measured_at` 04:47），頁面第 23 列印出的是前者 → 讀者會以為
+   整份 artifact 是 04:09 的。**已修，而且修在 builder 裡、不在手改 JSON**：
+   `scripts/build_ai_ledger_extra_stats.py`（repo 內版控）是唯一寫這份 artifact 的腳本，
+   它在寫完後自我斷言「`generated_at` ≥ artifact 內任何時間戳」與「`label` == 推導值」，
+   並且「已發布的 `rows`／`headline` 不得被靜默改動（除非明確給 `--allow-numbers-to-change`）」。
+   同一次重跑把**還原權值價格集的 sha256 與 bytes** 也補進 artifact（上游腳本現在會自記指紋），
+   所以兩個價格集的指紋都在已發布的 JSON 裡，不再只存在這份文件。
+   → 這個修正**不會**讓認證失效：`scripts/ai_ledger_extra_stats.json` 不在認證的來源雜湊集合內
+   （實測：改完之後 `certification_valid('2026-11-30')` 仍是 True、source hash 差異 0），
+   所以下一場 nightly 會直接吃到新 artifact，不需要多跑一次重建。
 
 ---
 
-**可重跑指令**（工作區）：
+**可重跑指令**：
 ```
-# v1：複製上游腳本、只改輸出路徑（上游那時還沒有 RESULT_OUT）
-C:\Python314\python.exe -X utf8 "<workspace>\_repro_d064.py"
+# 唯一寫 artifact 的腳本（repo 內版控）：重跑量測 → 寫區塊 → 自我斷言 metadata
+C:\Python314\python.exe -X utf8 "C:\Users\icemo\Projects\tw-invest-suite\scripts\build_ai_ledger_extra_stats.py"
 
-# v2：不改上游腳本，只設環境變數；並對 artifact 的已發布數字做交叉斷言
-C:\Python314\python.exe -X utf8 "<workspace>\_repro_d064_v2.py"
-
-# 重建 artifact 的 exdiv_adjusted_check 區塊
-C:\Python314\python.exe -X utf8 "<workspace>\_build_exdiv_adjusted_block.py"
+# 價格修復之後要讓數字跟著改（必須在 commit message 裡說明）
+C:\Python314\python.exe -X utf8 "C:\Users\icemo\Projects\tw-invest-suite\scripts\build_ai_ledger_extra_stats.py" --allow-numbers-to-change
 ```
+工作區的 `workspace/_repro_d064.py`（v1，改輸出路徑）與 `workspace/_repro_d064_v2.py`
+（v2，不改上游腳本）保留為**獨立的第二份重現**：它們不寫 artifact，只驗 artifact 裡已發布的
+55 個數字仍能被未修改的上游腳本重現。
