@@ -86,9 +86,45 @@
 
 ## 6. 下一步（12-02 21:10 窗口）
 
+### 6.1 已經排好的無人值守執行
+
+| 項目 | 值 |
+|---|---|
+| 排程名稱 | `tw-invest-suite-1202-window` |
+| 觸發 | 2026-12-02 21:10:00（一次性） |
+| 動作 | `C:\Python314\python.exe -X utf8 <session workspace>\_run_1202_window.py` |
+| 登入 | `icemo`，**LogonType = Interactive** |
+| 日誌 | `<session workspace>\_window_1202.log` |
+
+**限制（要知道）**：這支排程是在**沒有提升權限**的 session 建立的（`Register-ScheduledTask` 與 `schtasks /change` 都回 Access denied，只有 `schtasks /create` 成功），所以它的登入類型只能是 **Interactive**：**21:10 必須有人登入這台機器，排程才會跑**。若當時沒有人登入，四個改動就不會在 12-02 落地（頁面維持舊文字到 12-03，不會壞掉）。備援是一行手動執行：
+
+```
+C:\Python314\python.exe -X utf8 "<session workspace>\_run_1202_window.py"
+```
+
+`tw-invest-suite-publish` 的 `ExecutionTimeLimit` 也只有我能「讀不能改」——它由執行腳本在窗口內用 `Set-ScheduledTask` 改（且只改這一欄，其餘設定原樣寫回）；若那一步失敗，publisher 的新預算會被排程自己在 01:30 砍掉，行為退回今天的水準（catch-up 於 02:14 接手），不會更壞。
+
+### 6.2 窗口內的步驟
+
 1. 用 `_apply_1202_window.py --apply` 套用 ①②③④，並把 repo／runtime 兩份 publisher 腳本比對到 byte 相同。
-2. 把 `tw-invest-suite-publish` 的 `ExecutionTimeLimit` 提到 ≥ PT5H。
+2. 把 `tw-invest-suite-publish` 的 `ExecutionTimeLimit` 提到 PT5H。
 3. 重產 artifact（builder 約 110 秒），確認 D064 數字沒動、label 推導正確。
 4. 跑一次**不寫 `public/`** 的本地 render 驗證三處文案，再交 nightly。
 5. 發布後跑 `_accept_published_page.py`（現在會先等 verified、再抓、兩站不一致會等 60 秒重抓）。
 6. postflight 判紅由協調者套用。
+
+### 6.3 執行器自帶的五道閘門與回滾
+
+`_run_1202_window.py` 依序做：
+
+| 閘門 | 內容 | 失敗時 |
+|---|---|---|
+| 0 | 現在仍在窗口內（早於 21:30）且**沒有 nightly 在跑** | 什麼都不寫 |
+| 1 | **影子 repo** 裡把「已打補丁」的頁面 render 一次（7～9 秒，完全不碰 `public/`）並檢查三處文案與第 19 列的窗口 | 什麼都不寫 |
+| 2 | 補丁套用（每個片段必須恰好命中一次） | 什麼都不寫 |
+| 3 | 兩份 publisher byte 相同＋頁面可編譯 | **回滾三個檔案** |
+| 4 | `source_hashes()` 77 筆全過（repo／runtime 一致） | **回滾三個檔案** |
+
+回滾的意思是：21:30 的 nightly 會找到它已認證的那份原始碼，四個改動等下一輪（12-03）再上，而不是讓 nightly 建出壞掉的頁面。
+
+回滾把三個檔案放回原狀，hash 也就回到 nightly 認證時的值，nightly 不會看到中途改動。閘門 0 另有作用：整個窗口（套用或回滾）必須在 **21:30 之前**跑完——若在 nightly 進行中改檔，`complete` 會以「source changed during nightly」讓整輪失敗。
