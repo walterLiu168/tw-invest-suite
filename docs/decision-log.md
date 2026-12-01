@@ -2899,3 +2899,41 @@ G1 只數 `live_metrics.sessions ≥ 20`。→ **已加 G1b：前瞻樣本必須
 5. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）；本條只補上「live 段其實是空轉」這個事實。
 
 **量測**：`scripts/_debug/_verify_zero_trades.py`（我獨立驗的 live 段成交與現金）、`scripts/ai_verdict_codes.py`（G1b）、`scripts/_debug/_live_forward_scoreboard.py`（每日進度）（皆唯讀）。
+
+## D070: 「改 hashed 檔案就重建」的成本模型要修正（artifact 不在雜湊集合內），以及兩個驗證陷阱
+
+**決策**：2026-12-01 08:10
+
+**Context**：
+
+D065 記了一條「只要改動任何 hashed 檔案，下一場 hourly catch-up 就會重建整輪」的規則，並據此把 artifact 的時間戳修正排到 12-01 21:30 那輪之前。**那條推論的前提是錯的**，計畫 session 指出並已自行修好，本條更正並把成本模型寫對。
+
+**(1) 更正：只有「在認證雜湊集合內」的檔案才會使認證失效**
+我查了 runtime 的 `pipeline_state.py`：`REPO_SOURCE_FILES` 裡有 `src/ai_ledger.py`，但 **`scripts/ai_ledger_extra_stats.json` 不在集合內**。→ 改 artifact **不會**讓 `certification_valid()` 變 False、**不會**觸發 catch-up 重建 → **零浪費、隨時可改**。
+→ **正確的成本模型**：
+- 改**在雜湊集合內**的檔案（`src/ai_ledger.py`、`scripts/ai_verdict_codes.py`、`scripts/pipeline_state.py` 等）→ 認證失效 → 下一場 hourly catch-up 會 `run_daily.ps1 -Force` 重建整輪（約 70～100 分鐘），且會替換掉已認證的 marker。
+- 改**不在集合內**的檔案（artifact、決策紀錄、`docs/**`、量測腳本）→ 認證不受影響、不重建；但若那些檔案是頁面的輸入（artifact 就是），**改了不會自己上線**，要等下一輪 nightly 或手動 render 發布。
+
+**(2) 陷阱一：驗認證必須用 runtime 版的腳本**
+repo 版與 runtime 版的 `daily_certification_catchup.py` 定義**字串完全相同**（`RUNTIME = Path(__file__).resolve().parent`、`MARKER = RUNTIME / "_debug" / "last_completed.json"`）——但**解析到的根不同**：用 repo 版時，`MARKER` 指向 **repo 的 `scripts/_debug/last_completed.json`（空）** → `certification_valid()` 回 False → **會誤判成「認證失效、即將重建」**。
+→ **規則：驗 `certification_valid` 一律跑 runtime 版的 `C:\Users\icemo\.claude\skills\tw-invest-suite\scripts\daily_certification_catchup.py --check-only`。**（本條的兩次誤判都是這個原因。）
+
+**(3) 陷阱二：市場曲線的「指標基準」不等於「量測基準」**
+`_market_curve.json` 是等權 universe 的**指數鏈**（用於算超額）；而 D060／D064 的「修剪後毛邊際」是**訊號層橫斷面**的量測。兩者不可互換引用：**橫斷面的 edge 不等於組合能吃到的 edge**，中間還隔著進場選擇、成交時機、停損、出場規則與成本。
+
+**(4) 已完成的修正（計畫 session，commit `4c2b79137`）**
+新增 repo 內版控的 `scripts/build_ai_ledger_extra_stats.py`（唯一寫 artifact 的腳本）：用 `PRICE_MATRIX`／`RESULT_OUT` 跑上游 `_realised_trade_test.py` 兩次；頂層 `generated_at` ＝ 這次量測時間；`label` **由內容推導**（`post_repair+position_count+exdiv_adjusted`）；寫完後**在剛寫出的檔案上自我斷言**三件事（`generated_at` 不早於任何內部時間戳、`label` 等於推導值、已發布的 `rows`／`headline` 未被靜默改動，除非明確給 `--allow-numbers-to-change`）。兩套價格集的 sha256 與 bytes 也都在 artifact 裡。**數字完全沒動**（raw +0.568% t=+1.39 → adjusted +0.696% t=+1.70、2022 −19.61% → −18.66%、偏誤 +0.128pp／筆）。已 push。
+
+**(5) 我的兩個決定**
+- **不**把門檻加成裁決碼表的一欄：門檻已經在 payload 裡（`verdict_codes.verdicts.*.requirement`，例如 G1「>= 20 sessions」、G1b「>= 10 closed trades in the live segment」、G2「> 0」、G4／G6「>= the real-money MDD bar」），頁面第 1～17 行的中文文字也把門檻講過了、第 22 列也印出 G1b 的要求與實測。**再加一欄要改 `src/ai_ledger.py`（在雜湊集合內）→ 一場 70～100 分鐘的重建，而資訊增益是零。** 不加。
+- **頁面第 23 列的「資料時點」兩個時間已經都印了**（ledger nightly_id ＋ artifact generated_at），不需要改。
+
+**Decision**：
+
+1. **D065 的「改 hashed 檔案 → 重建」規則保留，但加上限定**：只有**在認證雜湊集合內**的檔案才如此；artifact 這類頁面輸入檔不在集合內，改它零重建成本，但也不會自己上線。
+2. **驗證陷阱入檔**（(2)）：驗認證一律用 runtime 版的腳本。
+3. **裁決碼表不加門檻欄**（(5)）。
+4. **artifact 的時間戳／標籤已由規則化修正解決**（(4)），不再需要排到 21:30 的窗口；**下一次 nightly 會把新 artifact render 上頁面**（在此之前線上那版仍印舊的 generated_at，屬預期）。
+5. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：`scripts/build_ai_ledger_extra_stats.py`（唯一寫 artifact 的腳本，含自我斷言）、`scripts/ai_verdict_codes.py`（機器裁決碼）、`scripts/_debug/_live_forward_scoreboard.py`（每日進度）（皆唯讀）。
