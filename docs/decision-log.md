@@ -3459,3 +3459,8 @@ peer 的 apply 腳本 `--emit` 出來的位元組 sha，與影子 render 實際�
 4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：逐支 `git add -f`；`_post_chain_verify.py` 兩份副本 sha 一致、py_compile 通過；唯讀。
+
+**勘誤（2026-12-02 03:05）**：我把 sha 判定寫成「repo 路徑 → runtime 同一相對路徑」是**錯的**，runtime 沒有 `src/` 這種鏡像結構 → 兩項 runtime 檢查拿到 `sha=None` → 會是永久假紅。正確映射（已查 `pipeline_state.py` 的 `SOURCE_FILES`／`REPO_SOURCE_FILES`）：
+- repo 的 `scripts/X` → runtime 的 `RUNTIME\X`（**扁平，沒有 `scripts/` 前綴**）；
+- repo 的 `src/X` → **只存在於 repo**（runtime 沒有 `src/` 目錄，`REPO_SOURCE_FILES` 是對 repo 取的）。
+→ 所以 `src/ai_ledger.py` 只查 repo 一份、`scripts/publish_ghpages_daily.ps1` 查 repo ＋ runtime 兩份（共 3 項，不是 4 項）。runtime 的 publisher 現況 sha ＝ `ec954eb9…`（＝套用前值）→ 與 repo 同步 ✓。

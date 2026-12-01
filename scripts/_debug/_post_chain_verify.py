@@ -198,26 +198,34 @@ def main():
     #          renders, and they match - so this is the authoritative check,
     #          no prose parsing needed.
     WINDOW_PATCH = {
+        # repo-relative path -> (post-patch sha, pre-patch sha, runtime copy name
+        # or None when the runtime has no copy of that file)
         'src/ai_ledger.py': (
             '2d547d0cf56aa7cb314ecfe3c09e6520945b2969b42d1f2945af3f06eda3bdc1',
-            '11ef42e4e0d20d0ea4a72186a38ca5cf93eb0a1534dcf0834f38a617e5d6fe39'),
+            '11ef42e4e0d20d0ea4a72186a38ca5cf93eb0a1534dcf0834f38a617e5d6fe39',
+            None),
         'scripts/publish_ghpages_daily.ps1': (
             'a9c0f0f23c3fe56a6a7a84b2b90f5c1155426ff4c7da20744bffca4b3b1aeb07',
-            'ec954eb931451c78bd9ca8e5d9e532865d04efc41897e0946b18399fa001172'),
+            'ec954eb931451c78bd9ca8e5d9e532865d04efc41897e0946b18399fa001172',
+            'publish_ghpages_daily.ps1'),
     }
-    for rel, (post_sha, pre_sha) in WINDOW_PATCH.items():
-        for base, where in ((REPO, 'repo'), (RUNTIME, 'runtime')):
-            got = sha256_file(os.path.join(base, rel.replace('/', os.sep)))
+    for rel, (post_sha, pre_sha, runtime_name) in WINDOW_PATCH.items():
+        targets = [('repo', os.path.join(REPO, rel.replace('/', os.sep)))]
+        if runtime_name:
+            targets.append(('runtime', os.path.join(RUNTIME, runtime_name)))
+        for where, path in targets:
+            got = sha256_file(path)
             if got == post_sha:
                 status = 'PASS'
             elif got == pre_sha:
                 status = 'INFO'      # not applied yet - expected before 21:10
             else:
-                status = 'FAIL'      # a third value: something else changed it
+                status = 'FAIL'      # missing, or something else changed it
             check('window_patch.%s.%s' % (where, os.path.basename(rel)),
                   status,
-                  'sha=%s post=%s pre=%s'
-                  % (str(got)[:16], post_sha[:16], pre_sha[:16]))
+                  'sha=%s post=%s pre=%s path=%s'
+                  % (str(got)[:16], post_sha[:16], pre_sha[:16],
+                   os.path.basename(path)))
 
     # ---- 6. the machine verdict itself (computed from the files, not from
     #         the printed prose, so the page cannot drift away from it)
