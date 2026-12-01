@@ -105,6 +105,35 @@ publisher_deadline = min( nightly_start + stage_budget + buffer,
 
 **副作用（要知道）**：`postflight_daily.py` 在雜湊集合內，改它會讓 **12-01 的認證記錄變成 stale**（`certification_valid('2026-12-01')` 現在是 **False**，但 `release_published('2026-12-01')` 仍是 True——那一輪的發布本身沒有問題）。連帶的影響是：**00:00 的 hourly catch-up 會看到 12-01 未認證，於是整輪重建 2026-12-01（約 70～100 分鐘）並重新認證／發布**。內容不會變（postflight 腳本不影響頁面），但預期今晚會多一輪重建，這不是故障。
 
+## 4.2 每日驗收的 8 個字面標記（12-03 00:30 那輪的規格）與兩個會假紅的細節
+
+協調者把「補丁有沒有真的上線」改成逐字比對兩個站的 `ai-ledger.html`，標記八個：
+
+`樸素 t=`／`Newey-West`／`非重疊子樣本`／`日期叢聚`／`凍結發佈母體`／`整個資料庫的除權息事件是 0 筆`／`研究軌、樣本內挑出`／`live_metrics.closed_trades`
+
+**（一）標記必須在 raw HTML 裡連續 —— 這件事差點造成假紅。**
+第 19 列原本寫成「同一段裡整個資料庫的除權息事件是 **`<strong>0 筆</strong>`**」，
+`<strong>` 插在「是」與「0 筆」之間 → **raw HTML 裡沒有「整個資料庫的除權息事件是 0 筆」這個連續字串**
+（剝掉標籤後才有）。逐字比對 raw HTML 會判 FAIL，而頁面其實是對的。
+已改為把整個片語包進 `<strong>`：`<strong>整個資料庫的除權息事件是 0 筆</strong>` → raw HTML 連續 ✓。
+**影子 render 現在直接用這 8 個標記當規格檢查**（raw 子字串，不剝標籤），補丁後 8/8 全過、未補丁時 1/8。
+
+**（二）artifact 沒有 `nightly_id` 欄位。**
+整個 `scripts/ai_ledger_extra_stats.json` 裡 `nightly_id` 出現 **0 次** → 拿 `artifact.nightly_id`
+去比 marker 的 nightly_id 會拿到 None，永遠不相等 → 那一條會變成**永久假紅**。
+可比的應該是**頁面 render 的來源**：`payload['nightly_id']`（＝`verdict_codes.ledger_nightly_id`
+＝ `5717a3f0915346cfb4a03a7e8842f7d5`）vs marker 的 nightly_id；artifact 那一側只能用
+`generated_at` 來認（它記的是量測時刻，不是那一輪的 nightly_id）。
+
+**（三）兩站各層的位元組（12-02 00:56 實測，urllib 取原始位元組後雜湊）**
+
+| 檔案 | github.io | groovelab | 結論 |
+|---|---|---|---|
+| `data/ai-ledger.json` | 86a37d36f998f8e0、424,965 bytes | 同 sha、同長度 | **逐位相同** |
+| `ai-ledger.html` | 299524e402f21dd4、121,402 bytes | 剝掉 Cloudflare 注入 367 bytes 後同 sha | **內容相同** |
+
+（用 PowerShell 的字串解碼結果去雜湊會得到假的差異——D079 已記這條教訓。）
+
 ## 5. 這一輪沒有做的事（以及為什麼）
 
 - **沒有改頁面**：`src/ai_ledger.py` 在 `REPO_SOURCE_FILES` 裡，`scripts/publish_ghpages_daily.ps1` 在 `SOURCE_FILES` 裡。提前改 → 00:00 的 hourly catch-up 會整輪重建（約 70～100 分鐘），而且會撞上協調者 00:20 的 OS 排程驗收。
