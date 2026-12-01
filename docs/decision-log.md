@@ -3420,3 +3420,42 @@ peer 原本把粗體只加在數字上：`同一段裡整個資料庫的除權�
 3. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：`scripts/_debug/_post_chain_verify.py`（兩份副本 sha 一致、py_compile 通過）；唯讀。
+
+## D081: 量測腳本進版控（可驗證＝腳本本身要可重現）＋「補丁是否在位」改用 sha 判定
+
+**決策**：2026-12-02 02:45
+
+**Context**：
+
+peer 把 12-02 窗口的三支腳本搬進 repo 的 `scripts/_debug/`（因為 session workspace 可能被清理，而事前無法察覺），並問我：這些腳本要不要 `git add -f` 進版控留紀錄。
+
+**(1) 決定：進版控。理由**
+
+`_debug/` 在 `.gitignore`（第 54 行），所以 431 支量測腳本全部未入版控 → **決策紀錄裡引用的每一個數字，其量測程式都不在 repo 裡** → 別人無法重現、我也無法在別台機器上重現。這與這條線的整個前提（「可驗證」）直接衝突。
+→ **`git add -f`** 逐支加入（路徑不變 → 紀錄裡的引用仍然有效）；資料檔（json／pkl／gz）**不進**（體積與衍生性）。
+
+**(2) 憑證掃描後只加入乾淨的那批**
+
+掃 431 支 `.py` 的 `password`／`api_key`／`secret`／`token`／`Bearer`：只有 **4 支含字面 DB 密碼**（`check_openalice_health.py`、`marker_watchdog.py`、`render_chunk.py`、`write_completion_marker.py`）→ **這 4 支不進版控**（其餘加入：peer 的三支窗口腳本＋`_shadow_ai_ledger_patched.py`＋我被紀錄引用的 11 支）。
+→ **既存問題（不是這次造成）**：`scripts/db_client.py`（**已在版控**）的 `get_db_config()` 裡有 localhost 的 DB 密碼，而 repo 是公開的。嚴重度低（只對 localhost 有效），但應改為環境變數／本機設定檔。**這件事要 Walter 決定要不要現在處理**（改它屬於 hashed 檔案 → 會觸發一次重建）。
+
+**(3) 「12-02 補丁是否在位」改用 sha 判定（比解析頁面文字權威）**
+
+peer 的 apply 腳本 `--emit` 出來的位元組 sha，與影子 render 實際拿去 render 的位元組 sha 完全相同 → 所以：
+
+| 檔案 | 套用前 | 套用後 |
+|---|---|---|
+| `src/ai_ledger.py` | `11ef42e4e0d20d0e…` | **`2d547d0cf56aa7cb3…`** |
+| `scripts/publish_ghpages_daily.ps1` | `ec954eb931451c78…` | **`a9c0f0f23c3fe56a…`** |
+
+→ 我的每日驗收新增 4 項檢查（repo 與 runtime 各兩個檔案）：**等於套用後的 sha → PASS；等於套用前 → INFO（21:10 之前本來就該是這樣）；第三個值 → FAIL**（別的東西改過它）。
+→ 頁面的 8 個文字標記保留為**第二層**（驗讀者看到的揭露內容）；sha 層驗的是**檔案本身**。兩層互補。
+
+**Decision**：
+
+1. **量測與窗口腳本進版控**（`git add -f`，逐支；資料檔不進）；含字面密碼的 4 支排除。
+2. **「補丁在位」用 sha 判定**（4 項：2 檔案 × repo／runtime）；頁面文字標記保留為第二層。
+3. **`scripts/db_client.py` 的明文 DB 密碼**（既存、公開 repo、localhost）→ 列入待決事項（改它屬 hashed 檔案 → 一次重建）。
+4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：逐支 `git add -f`；`_post_chain_verify.py` 兩份副本 sha 一致、py_compile 通過；唯讀。
