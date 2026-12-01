@@ -188,3 +188,80 @@ C:\Python314\python.exe -X utf8 "<session workspace>\_run_1202_window.py"
 回滾的意思是：21:30 的 nightly 會找到它已認證的那份原始碼，四個改動等下一輪（12-03）再上，而不是讓 nightly 建出壞掉的頁面。
 
 回滾把三個檔案放回原狀，hash 也就回到 nightly 認證時的值，nightly 不會看到中途改動。閘門 0 另有作用：整個窗口（套用或回滾）必須在 **21:30 之前**跑完——若在 nightly 進行中改檔，`complete` 會以「source changed during nightly」讓整輪失敗。
+
+## 7. 窗口硬化（2026-12-02 01:10）
+
+### 7.1 排程的 action 改成 repo 路徑
+
+舊的 `tw-invest-suite-1202-window` 的 action 指向 session workspace
+（`C:\Users\icemo\.minimax\sessions\mvs_d5d4478…\workspace\_run_1202_window.py`）。
+那個目錄一旦被清理，21:10 的窗口就會整個作廢，而且事前無法察覺。
+三支腳本已搬到 repo 內 `scripts\_debug\`：
+
+- `_apply_1202_window.py`（與工作區版本 byte 相同，sha `fc1f73df6831cd89…`）
+- `_shadow_render.py`（與工作區版本 byte 相同，sha `887ec26b7ec262d7…`）
+- `_run_1202_window.py`（repo 版：新增冪等檢查、commit 訊息改走檔案）
+
+新排程 `tw-invest-suite-1202-window-run`：
+
+| 項目 | 值 |
+|---|---|
+| State | Ready（Next 2026-12-02 21:10:10） |
+| Action | `C:\Python314\python.exe -X utf8 C:\Users\icemo\Projects\tw-invest-suite\scripts\_debug\_run_1202_window.py` |
+| Trigger | 2026-12-02T21:10:00 與 2026-12-02T21:25:00 |
+| Principal | icemo／Interactive／Limited |
+| StartWhenAvailable | false |
+| MultipleInstances | IgnoreNew |
+| ExecutionTimeLimit | PT2H |
+| DisallowStartIfOnBatteries | **false**（舊排程是 true，筆電在電池狀態下不會啟動） |
+| StopIfGoingOnBatteries | **false** |
+
+舊排程 `tw-invest-suite-1202-window` 已刪除：先註冊新的、逐項驗過（State／NextRunTime／Action／Trigger／Settings／Principal）才刪。
+不刪的話兩個任務會在 21:10 同時套用補丁、互相回滾。
+
+### 7.2 冪等：同一個任務可以安全地跑兩次
+
+runner 的第一件事不是閘門，是問「四個改動是否已經在位」：比對 `src/ai_ledger.py` 與
+`scripts/publish_ghpages_daily.ps1` 的 sha256，或兩個只有套用後才存在的字串
+（頁面的「樸素 t=」、publisher 的「publisher wait budget」）。
+在位就寫一行 log 直接結束、一個位元組都不寫 → 21:25 那次觸發不會踩到 21:10 已經做好的事。
+
+### 7.3 「補丁已套用」的判定值（給 12-03 00:30 的驗收）
+
+| 檔案 | 套用前 | 套用後 |
+|---|---|---|
+| `src/ai_ledger.py` | len 290249／`11ef42e4e0d20d0ea4a72186a38ca5cf93eb0a1534dcf0834f38a617e5d6fe39` | len 296019／**`2d547d0cf56aa7cb314ecfe3c09e6520945b2969b42d1f2945af3f06eda3bdc1`** |
+| `scripts/publish_ghpages_daily.ps1`（repo 與 runtime 兩份相同） | len 3532／`ec954eb931451c78bd9ca8e5d9e532865d04efc41897e0946b18399fa001172` | len 7568／**`a9c0f0f23c3fe56a6a7a84b2b90f5c1155426ff4c7da20744bffca4b3b1aeb07`** |
+
+這四個值可重現：`--emit-patched`／`--emit-publisher` 出來的位元組，與影子 render 實際拿去 render 的位元組 sha 相同
+（2026-12-02 01:04 各跑一次比對，四個 sha 全中）。
+
+### 7.4 commit 訊息走檔案
+
+`git commit -F <msg file> -- src/ai_ledger.py scripts/publish_ghpages_daily.ps1`：
+中文不經過 Windows 命令列（訊息檔 bare LF、UTF-8），路徑限定也擋掉別人已 staged 的東西被帶進來。
+
+### 7.5 repo 版影子 render 實測（2026-12-02 01:07）
+
+final verdict **17 行**；八個標記 **8/8 OK**；row 19 帶的是帳戶窗口
+「2026-08-12～2026-12-01，74 個交易日」；PROBLEMS: none；全程沒有寫 `public/`。
+兩個樸素 t 並列：live 樸素 t=-2.71 對 NW(19) -0.64／非重疊 -0.47／日期叢聚 -2.41；
+訊號層樸素 t=4.07 對 NW(19) 1.52／非重疊 1.18／日期叢聚 4.17；各自都帶母體定義。
+
+row 19 的完整句子：「同一段裡**整個資料庫的除權息事件是 0 筆**（對照表量測於 …；**全庫共 2,482 筆、集中在 729 個日期，最後一筆 2026-07-31**）」
+→ 「0 筆」指的是同一段窗口內全庫的筆數，後面立刻攤開全庫總量，不會被讀成「全庫 0 筆」。
+
+### 7.6 catch-up 今晚不會搶在 nightly 前面重建
+
+`daily_certification_catchup.py` 用 `latest_data_date()`（DB 的 `MAX(Date)`）當 data_date，
+當目標是 `expected_session(yesterday)`。
+19:00 的 finmind-download 落地後 `latest_data_date()` 會是 **2026-12-02**、目標仍是 **2026-12-01**
+→ 不相等就是 `WAITING_FOR_LANDED_SESSION`，只回一行 JSON、不動作。
+就算 19:00 下載失敗（latest 仍是 12-01），nightly 21:30 在跑時 `owner_running()` 會讓那次跳過（NIGHTLY_ALREADY_RUNNING）。
+所以 21:10 改 hashed 檔不會造成「23:00 把 12-01 重新發布、蓋掉 12-02」。
+
+### 7.7 尚未驗證的事
+
+- repo 版 runner 的完整五道閘門還沒在 repo 路徑上實跑過（gate 0 會因為 01:00 的重建正在跑而擋下），
+  只驗到 gate 1（影子 render 通過）。21:10 那次若 gate 1 失敗 → 什麼都不寫。
+- 21:10～22:50 機器必須保持登入（Interactive 排程），否則窗口順延到 12-03。
