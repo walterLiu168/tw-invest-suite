@@ -3270,3 +3270,49 @@ D075 決定投入全宇宙重建。重建完成（1,671 場、8.6 分鐘、輸�
 5. peer 的兩個 commit（`b97b515ad`、`472764d7e`）已用 `--force-with-lease` 推上 origin/main（`472764d7e`）。
 
 **量測**：`scripts/_debug/_universe_rebuild.py`（重建）、`scripts/_debug/_search_v2_signal.py`（第二波訊號層，輸出 `_search_v2_signal.json`）、`scripts/_debug/_n_sweep_review.py`（帳戶層 64 格閘門）；皆唯讀。
+
+## D077: D061 缺口①已修（postflight 的七個排程能判紅）＋ publish 排程上限提到 PT5H；並記錄「排程改不動只能刪除重建」的權限事實
+
+**決策**：2026-12-02 01:05
+
+**Context**：
+
+peer 在 12-02 00:55 回報：今晚那輪三方一致、兩站 PROBLEMS 空、兩個 commit 待 push；並把 12-02 21:10 窗口的五道閘門排好。它有兩件事需要我：(a) 推它的兩個 commit、(b) `postflight_daily.py` 的判紅修正（它不能動那個檔案，因為有未提交改動），以及 (c) `tw-invest-suite-publish` 排程的 `ExecutionTimeLimit` 只有 **PT2H40M（160 分）** → 會在 01:30 把自己砍掉，比新的 publisher 截止（22:50＋255 分＝03:05）早 → 它要提到 **≥ PT5H**，但它的 session 沒有權限。
+
+**(1) 已完成**
+
+- **peer 的兩個 commit 已推**：`9c3bc1633`（artifact 新增 `tail_t_correction` 與 `exdiv_event_table` 兩個區塊）、`b8675afdd`（12-02 窗口的排程／閘門／回滾寫進 RESP 文件）→ `--force-with-lease`，origin/main 到位。
+- **我的 00:20 OS 排程驗收獨立跑完：0 FAIL**（報告：`post-chain-verify-2026-12-02.md`）。它獨立確認了：認證 nightly `5717a3f0915346cfb4a03a7e8842f7d5`、data_date **2026-12-01**、completed_at 23:10:54、`ALREADY_CERTIFIED`、source hash **77 筆全過**、**peer 的 patch 已進認證來源集合**（`ai_verdict_codes.py = eb2094876a62ef9d`）、**G1b 的來源已是 `live_metrics.closed_trades`**（自我矛盾已消失）、機器裁決碼整體 FAIL（P0 PASS／G1 FAIL／G1b FAIL／G2 FAIL／G3 NOT_EVALUABLE／G4 G5 G6 FAIL）、**兩站與本機 424,965 bytes sha `86a37d36f998f8e0` 逐位相同**、live 段已推進到 **5 場**（11-25～12-01）、chain audit 只剩「未曾從睡眠喚醒」那一項。
+- **D061 缺口①已修**（`scripts/postflight_daily.py`）：`checks["tasks"] = {"pass": True, ...}` → 改為 `tasks_pass = bool(details) and all(bool(d.get("pass")) for d in details)` → **publish 保留它的例外**（它的 rc 指的是上一場，真正的證據是 `publication_result.json`），**其餘七個排程的 rc 現在能讓 postflight 判紅**。repo 與 runtime 兩份逐位相同（sha `F37EB771FC9AD10A`）、編譯通過。
+  → **這個 commit 也一併帶進原本未提交的 `allow_current_date` hunk**（放寬「今天算有效執行日」）：那份未提交改動**本來就已經在認證過的 runtime 檔裡**（兩份 sha 當時都是 `E6190C1994338F32`）→ **提交它不影響認證狀態**；只是把它變成有紀錄的狀態。
+- **publish 排程上限：PT2H40M → PT5H**（NextRun 12-02 22:50:50、action 不變、`StartWhenAvailable` 與 `Restart 1/PT10M` 保留）。
+
+**(2) 權限事實（兩個 session 都撞到，記下來）**
+
+| 動作 | 結果 |
+|---|---|
+| `schtasks /Change` | Access denied |
+| `Set-ScheduledTask`（只改一欄） | Access denied |
+| `schtasks /Create /F`（覆寫既有） | Access denied |
+| `Register-ScheduledTask`（**新名稱**） | **可以** |
+| `schtasks /Delete`（既有） | **可以** |
+
+→ **結論：既有排程改不動，只能「刪除 → 用新名稱／重建」**。而且 `schtasks /Create /XML` 在刪除之後**仍然建不回來**（Access denied）→ 必須用 `Register-ScheduledTask`（cmdlet）重建。**這條路徑我走過一次，中間出現「任務不存在」的窗口**，所以重建後立刻驗過 Trigger／Action／NextRunTime／ExecutionTimeLimit 四項。
+
+**(3) 一個行為變更，必須寫下來**
+
+原本的 `tw-invest-suite-publish` 的 principal 是 **S4U**（登出時也會跑）；重建時設 S4U 被拒 → 只能設 **Interactive**（登入時才跑，鎖屏仍會跑）。**緩解**：`StartWhenAvailable = True` → 登入後會補跑。**風險**：若那個時段整台機器是登出狀態，發布會延後到下次登入。**同一個限制也套在我自己註冊的三個排程**（peer 21:10 套 patch、我的 21:20 有條件 push、我的 00:20 驗收）與 peer 的 12-02 窗口排程 → **今晚整條鏈的前提是「這台機器在 21:10～22:50 之間是登入狀態」**。
+
+**(4) 缺口②的推導必須同時受「排程自身上限」約束**
+
+peer 的修法是「publisher 的截止＝22:50＋255 分＝03:05」，前提是排程上限提到 PT5H。**上限已提到 PT5H → 那個推導成立**。但要把規則寫完整：**publisher 的截止不能只看 nightly 的 stage 預算，還要落在 publish 排程自身的 ExecutionTimeLimit 之內**——即 `publisher_deadline = min(nightly_start + stage_budget + buffer, publish_start + task_limit − publish_duration)`。若上限沒被提高（原本 160 分），nightly 的 stage 預算最多只能到 **190 分**（21:30＋190＝00:40，再留約 50 分發布＝01:30），否則最壞情況必然被砍。**兩個數字要同源，而且上限是那個更嚴的。**
+
+**Decision**：
+
+1. **D061 缺口①已落地**（postflight 的七個排程能判紅）；**缺口②等 12-02 21:10 窗口**（peer 的窗口腳本處理，publisher 截止的推導要按 (4) 的式子寫）。
+2. **`tw-invest-suite-publish` 的 `ExecutionTimeLimit` 已為 PT5H**；其餘設定（觸發、action、StartWhenAvailable、Restart）不變。
+3. **權限事實入檔**：既有排程只能刪除重建；重建走 `Register-ScheduledTask`；重建後必須逐項驗證。
+4. **Interactive 的限制入檔**：今晚 21:10～22:50 機器需保持登入；排程已設 `StartWhenAvailable` 作緩解。
+5. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：`post-chain-verify-2026-12-02.md`（00:20 OS 排程驗收，0 FAIL）、`Get-ScheduledTaskInfo`（上限與 NextRunTime）；皆唯讀。

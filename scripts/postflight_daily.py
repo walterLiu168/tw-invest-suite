@@ -155,13 +155,16 @@ def latest_trading_data_date():
         conn.close()
 
 
-def check_tasks(operational_date):
+def check_tasks(operational_date, allow_current_date=False):
     """Returns {all_pass: bool, details: [...]}."""
     tasks_info = get_tasks_info()
     if tasks_info is None:
         return {"all_pass": False, "error": "failed to get task info from PowerShell"}
 
     target_date = operational_date.isoformat()
+    accepted_dates = {target_date}
+    if allow_current_date:
+        accepted_dates.add(date.today().isoformat())
     details = []
     all_pass = True
     for ti in tasks_info:
@@ -173,7 +176,7 @@ def check_tasks(operational_date):
         if lrt:
             # Parse ISO 8601; just check if YYYY-MM-DD matches
             try:
-                ran_on_target = lrt.startswith(target_date)
+                ran_on_target = lrt[:10] in accepted_dates
             except Exception:
                 ran_on_target = False
 
@@ -202,7 +205,8 @@ def check_tasks(operational_date):
         if not is_ok:
             all_pass = False
 
-    return {"all_pass": all_pass, "target_date": target_date, "details": details}
+    return {"all_pass": all_pass, "target_date": target_date,
+            "accepted_dates": sorted(accepted_dates), "details": details}
 
 
 def check_market_screen(operational_date):
@@ -364,11 +368,18 @@ def main():
     except Exception as e:
         checks["quarantine_query"] = {"pass": False, "error": str(e)}
     try:
-        task_check = check_tasks(exec_date)
+        marker_completed_today = bool(
+            marker and str(marker.get("completed_at", ""))[:10] == date.today().isoformat()
+        )
+        task_check = check_tasks(exec_date, allow_current_date=marker_completed_today)
         # Publish is this job at 00:30, not yesterday's 00:30 job. Its evidence is
-        # the publication receipt below. Other task failures remain visible.
+        # the publication receipt below, so it keeps its exception - but the
+        # other tasks' rc must be able to turn this verdict RED (D061 gap 1).
+        # Before this, `checks["tasks"]["pass"]` was hard-coded True, so eight
+        # failing tasks could not make the postflight red.
         details = [d for d in task_check.get("details", []) if d["task"] != "tw-invest-suite-publish"]
-        checks["tasks"] = {"pass": True, "details": details}
+        tasks_pass = bool(details) and all(bool(d.get("pass")) for d in details)
+        checks["tasks"] = {"pass": tasks_pass, "details": details}
         warnings.extend({"task": d} for d in details if not d["pass"])
         if "error" in task_check:
             checks["tasks_query"] = {"pass": False, "error": task_check["error"]}
