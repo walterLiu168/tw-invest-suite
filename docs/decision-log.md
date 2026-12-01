@@ -3316,3 +3316,35 @@ peer 的修法是「publisher 的截止＝22:50＋255 分＝03:05」，前提是
 5. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：`post-chain-verify-2026-12-02.md`（00:20 OS 排程驗收，0 FAIL）、`Get-ScheduledTaskInfo`（上限與 NextRunTime）；皆唯讀。
+
+## D078: 重建窗內的「假紅」修好了（兩個驗收腳本），並記錄 01:00 那輪重建**只會差一個非數字**
+
+**決策**：2026-12-02 01:30
+
+**Context**：
+
+12-02 01:00 的 catch-up 會因為 D077 的 postflight 改動而重建 2026-12-01 整輪。重建期間「認證過期、marker 與收據被換掉、public/ 被重寫」都是**設計如此**，所以兩支驗收腳本原本都會在重建窗內報紅。
+
+**(1) 兩個驗收腳本都改成：重建中／認證過期 → NOT_EVALUABLE（INFO），不是 FAIL**
+
+判斷順序（兩邊同一套）：`pipeline_run.json` status=running → 重建在跑；`daily_certification_catchup.py --check-only` 回 `READY_FOR_CATCHUP` → 重建待跑；**這兩種情況下所有認證相關的檢查都是 INFO**（我的 `certification.verify`、對方腳本的收據比對），其餘檢查照判。
+
+**(2) 一個關鍵的區分：兩站彼此一致 ＝ 真檢查；本機 public/ ＝ 第三個聲音**
+
+重建會重寫本機 `public/`，所以拿本機檔去比站台在重建窗內必然不一致 → **真檢查是「兩站彼此逐位相同」**，本機檔只在鏈不在重建時當參考。我這邊已改成：`sites.agree` 為主檢查（PASS/FAIL），本機比對在重建窗內降為 INFO。
+→ 我的腳本目前狀態（認證正過期）實測：**0 FAIL / exit 0**，`sites.agree` PASS（兩站 sha 皆 `86a37d36f998f8e0`）。兩站不一致仍等 90 秒重抓一次再判（groovelab 比 github.io 慢約 1 分鐘）。
+
+**(3) 01:00 那輪重建**只會有一個非數字差異**（先講清楚，免得被誤判成「頁面被改動」）
+
+重建用**現在的 artifact**（peer 已於 12-02 00:25 重產，`generated_at = 2026-12-02T00:25:10.814`，含 `tail_t_correction` 與 `exdiv_event_table` 兩個新区塊）重新建頁，而**舊的頁面程式不使用這兩個區塊** → **只有第 23 列印的 `artifact generated_at` 從 `2026-12-01T06:27:38` 變成 `2026-12-02T00:25:10`，其餘數字一個不變，兩個站彼此仍逐位相同**。P0 的自我核對不受影響（它比的是 `verdict_facts`／`live_rule_tail_test`，不看新区塊）。
+
+**(4) 已推**：peer 的 `2661950eb`（它的驗收腳本同一個修正）→ origin/main = `2661950eb`。
+
+**Decision**：
+
+1. **重建窗內的驗收結果不得讀成失敗**：NOT_EVALUABLE 的判準寫入兩支腳本，並在報告裡寫明原因（重建待跑／在跑）。
+2. **「兩站彼此逐位相同」是發布一致性的真檢查**；本機 `public/` 只是第三個聲音。
+3. **01:00 重建的預期差異只有第 23 列的 `generated_at` 一個非數字**；見到它不是回歸。
+4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：兩支腳本的實測輸出（重建窗內 0 FAIL、`sites.agree` PASS）；皆唯讀。
