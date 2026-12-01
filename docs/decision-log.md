@@ -3393,3 +3393,30 @@ peer 用 PowerShell 量到 groovelab 的 payload sha 與本機不同 → 那是*
 3. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：`scripts/_debug/_post_chain_verify.py`（兩份副本 sha 一致、py_compile 通過）；唯讀。
+
+## D080: 頁面標記要對「讀者看到的文字」比；`ai_ledger_extra_stats.json` 沒有 nightly_id（兩個會造成永久假紅的陷阱）
+
+**決策**：2026-12-02 02:25
+
+**Context**：
+
+D079 的 8 個頁面標記規格，peer 用它自己的補丁 render 逐個試，**立刻抓到兩個會讓 12-03 00:30 永久假紅的細節**。
+
+**(1) 標記比對要用「讀者看到的文字」，不是 raw HTML**
+
+peer 原本把粗體只加在數字上：`同一段裡整個資料庫的除權息事件是 <strong>0 筆</strong>` → **raw HTML 裡沒有那個連續字串**（剝掉標籤後才有）→ 我的逐字比對會判 FAIL，**但頁面本身是對的**。
+→ **解法分工**：peer 把整個片語包進粗體（raw 連續 ✓），並且**把 8 個標記寫成影子 render 的第 1 道閘門**（raw 子字串比對，掉字就中止並回滾，不讓壞頁面進 nightly）；**我這邊改成剝掉標籤後比對文字** → 驗的是讀者實際看到的內容，不會被標記位置綁住。兩層互補。
+
+**(2) `scripts/ai_ledger_extra_stats.json` 完全沒有 `nightly_id`**
+
+整個檔案（頂層 25 個 key）**nightly_id 出現 0 次** → 拿它跟 marker 的 nightly_id 比會永遠不相等 → 永久假紅。
+→ **可比的是 payload 的 `nightly_id`**（＝`verdict_codes.ledger_nightly_id`＝`5717a3f0915346cfb4a03a7e8842f7d5`）vs marker 的 nightly_id；extra-stats 那一側只能用 `generated_at` 認（它記的是量測時刻，不是那一輪的 nightly_id）。
+→ 我的驗收讀的是 **payload**（`public/data/ai-ledger.json`，其頂層**有** `nightly_id`）→ 這一條實測是 PASS ✓，但記下這個命名陷阱：**「artifact」在兩邊指的是不同檔案**（peer 指 extra-stats，我指 payload）。
+
+**Decision**：
+
+1. **頁面標記檢查改為「剝標籤後的文字比對」**；raw 連續性由 peer 的窗口第 1 道閘門負責。
+2. **「同一晚」的判定一律用 payload 的 `nightly_id`**（或 `verdict_codes.ledger_nightly_id`）；**extra-stats artifact 沒有 nightly_id**，不可拿來比。
+3. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：`scripts/_debug/_post_chain_verify.py`（兩份副本 sha 一致、py_compile 通過）；唯讀。
