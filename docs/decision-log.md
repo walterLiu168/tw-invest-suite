@@ -2991,3 +2991,32 @@ D069 說 live 帳戶「被現金結構性凍結在 5 檔」「第 6 格永遠買
 5. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：`scripts/_debug/_live_trade_resume.py`（唯讀，只吃已發布 artifact；輸出 `scripts/_debug/_live_trade_resume.json`）。
+
+## D072: 兩件驗收工作改由 OS 排程器承擔（cron 注入不可靠），peer 的 commit 改由有條件的自動 push
+
+**決策**：2026-12-01 09:15
+
+**Context**：
+
+D061 的第三個結構性缺口是「cron 注入不可靠」（7 次 `CRON_DELIVERY_RETRY_EXHAUSTED`）。原本我的驗收只靠 cron 在 00:20 把 19 項步驟注入本對話——**注入失敗＝整場驗收消失**。而 peer 的套用腳本在 21:10 commit 之後**不 push**（它明說「push 由你來」），若當時沒有人在線，那個 commit 就擱在本地，repo 與線上不一致。
+
+**(1) 驗收改由 OS 排程器承擔，報告落盤**
+
+新增 `scripts/_debug/_post_chain_verify.py`（唯讀）：11 項檢查——認證（**runtime 版** `pipeline_state.py verify` + `daily_certification_catchup.py --check-only` + marker 的 `source_hashes` 筆數）、repo↔runtime 的 `ai_verdict_codes.py` 逐位一致、peer patch 是否已套用、**機器裁決碼（用模組的 `evaluate_files()` 直接算，不解析印出來的散文）**、已發布 artifact 的 live 段狀態、artifact 的 `nightly_id` 是否等於認證的 nightly、**兩站（GitHub Pages／groovelab）與本機檔的 sha256 逐位比對**、前瞻時間線、`daily_chain_audit.py --no-notify`（**exit 10 是「有 finding」而不是鏈斷了**，所以只報不判紅）。
+→ 報告寫成 `post-chain-verify-2026-12-02.md` + `.json` 落在 Mavis workspace。
+→ 註冊 OS 排程 **`tw-invest-suite-post-chain-verify-0020`**：2026-12-02 00:20、principal icemo/Interactive/Limited、`PT30M`、`MultipleInstances IgnoreNew`、`StartWhenAvailable`。
+→ **cron 保留**：OS 排程負責「證據一定落盤」，cron 負責「把證據帶進對話」。兩者互補，不互相取代。
+
+**(2) peer 的 commit 改由有條件的自動 push**
+
+新增 `scripts/_debug/_push_peer_commit.py`：**只**在「`origin/main..HEAD` 的變更路徑集合 ⊆ `{scripts/ai_verdict_codes.py}`」時才 push——那正是 peer 的腳本唯一會 stage 的路徑，也是我已審過的檔案（patched sha `eb209487…`、決策邏輯零改變）。**任何其他路徑出現就拒絕推**（未經審查的改變不許被排程器發布），並把理由寫進 `peer-commit-push.json`。
+→ 註冊 OS 排程 **`tw-invest-suite-push-peer-commit-2120`**：2026-12-01 21:20（接在 peer 21:10 套用之後、21:30 nightly 之前）、`PT15M`。
+
+**Decision**：
+
+1. **驗收的交付機制從「cron 注入」改為「OS 排程 + 落盤報告」**，cron 降級為附加的敘事管道。
+2. **自動 push 有嚴格條件**：路徑白名單只有 `scripts/ai_verdict_codes.py`；超出就拒絕並報告。
+3. 兩個排程都不碰 DB、不 render、不發布（除了那個被明確限制的 push）。
+4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
+
+**量測**：`scripts/_debug/_post_chain_verify.py`、`scripts/_debug/_push_peer_commit.py`（本機試跑結果：驗收 0 FAIL、兩站與本機 sha256 逐位一致 424,068 bytes／`9d292fe44d1ac5ad`；push 腳本在無待推內容時回報 `nothing_to_push`）。
