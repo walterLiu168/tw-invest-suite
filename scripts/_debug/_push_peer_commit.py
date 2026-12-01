@@ -36,7 +36,16 @@ MARKER = os.path.join(RUNTIME, '_debug', 'last_completed.json')
 PATCHED_ENGINE = os.path.join(REPO, 'scripts', '_debug',
                               '_shadow_ai_ledger_patched.py')
 ALLOWED = {'scripts/ai_verdict_codes.py', 'src/ai_ledger.py',
-           'scripts/publish_ghpages_daily.ps1'}
+           'scripts/publish_ghpages_daily.ps1',
+           # documents and read-only measurement scripts (the peer's typo
+           # correction in its own RESP file, its patch-state helper, and the
+           # adjusted-price engine measurement).  None of these is engine
+           # code, and the content guard below still applies to the engine
+           # and the publisher.
+           'docs/RESP-2026-12-02-01-artifact-blocks-and-the-1202-window-patch.md',
+           'scripts/_debug/_patch_state.py',
+           'scripts/_debug/_engine_restored_weights.py',
+           'scripts/_debug/_engine_restored_weights.json'}
 
 
 def git(*args):

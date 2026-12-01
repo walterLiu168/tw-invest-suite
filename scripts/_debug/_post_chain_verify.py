@@ -181,7 +181,10 @@ def main():
 
     # ---- 5. did the peer patch land?  (the patch changes only G1b's
     #         decided_by and translates 8 criterion names)
-    patched = os.path.join(PEER_WORKSPACE, '_ai_verdict_codes_patched.py')
+    #         The reference copy lives in the repo now (scripts/_debug/), not in
+    #         the peer's session workspace - a workspace can be cleaned, and a
+    #         reference that disappears is a reference nobody can check.
+    patched = os.path.join(REPO, 'scripts', '_debug', '_ai_verdict_codes_patched.py')
     s_patched = sha256_file(patched)
     if s_patched and s_repo == s_patched:
         state = 'PATCHED'
@@ -192,6 +195,14 @@ def main():
     check('verdict_codes.patch_state', 'PASS' if state == 'PATCHED' else 'INFO',
           'repo=%s patched=%s -> %s'
           % (str(s_repo)[:16], str(s_patched)[:16], state))
+
+    # ---- 5c. the peer's own patch-state helper, run as a second opinion
+    #          (it computes everything from the marker and the patched copy)
+    patch_state = os.path.join(REPO, 'scripts', '_debug', '_patch_state.py')
+    if os.path.exists(patch_state):
+        rc5c, out5c, _ = run([PY, '-X', 'utf8', patch_state], cwd=REPO, timeout=120)
+        check('window_patch.peer_helper', 'PASS' if rc5c == 0 else 'INFO',
+              'exit=%s %s' % (rc5c, ' '.join(out5c.split())[:220]))
 
     # ---- 5b. is the 12-02 window's patch in place?
     #          Nothing is transcribed by hand: the "after" value of the engine

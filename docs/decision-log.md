@@ -3438,6 +3438,8 @@ peer 把 12-02 窗口的三支腳本搬進 repo 的 `scripts/_debug/`（因為 s
 
 掃 431 支 `.py` 的 `password`／`api_key`／`secret`／`token`／`Bearer`：只有 **4 支含字面 DB 密碼**（`check_openalice_health.py`、`marker_watchdog.py`、`render_chunk.py`、`write_completion_marker.py`）→ **這 4 支不進版控**（其餘加入：peer 的三支窗口腳本＋`_shadow_ai_ledger_patched.py`＋我被紀錄引用的 11 支）。
 → **既存問題（不是這次造成）**：`scripts/db_client.py`（**已在版控**）的 `get_db_config()` 裡有 localhost 的 DB 密碼，而 repo 是公開的。嚴重度低（只對 localhost 有效），但應改為環境變數／本機設定檔。**這件事要 Walter 決定要不要現在處理**（改它屬於 hashed 檔案 → 會觸發一次重建）。
+→ **更正（2026-12-02 04:30，peer 查證；下面的「既存問題」段整段作廢）**：**位置與成本都說錯了**。`scripts/db_client.py` **沒有明文密碼**（第 36 行 `password = os.environ.get(...)`、第 45～48 行從 Windows 登錄檔 `winreg.QueryValueEx` 讀出再灌進環境變數、第 55 行才組進 config）→ **它不需要改，「hashed → 一次重建」的前提不成立**。真正帶明文的是另外 **13 個版控程式**（`scripts/_debug/check_openalice_health.py`、`src/_check_company.py`、`src/_check_industry.py`、`src/_check_latest.py`、`src/_check_names.py`、`src/_daily_backfill.py`、`src/_picks.py`、`src/_picks2.py`、`src/_rerun_screen.py`、`src/_sanity.py`、`src/_sanity2.py`、`src/_sync_legacy_tables.py`、`src/_yfinance_daily.py`）＋ **5 份歷史文件**把 `pymysql.connect(... user=… password=…)` 整行抄在裡面（`docs/chatgpt_debug/2026-09-04-06/07`、`2026-09-05-01/02`、`2026-09-08-01-pm-briefing.md`、`docs/handoff_chatgpt.md`）。
+→ **這 13 支沒有一個在認證來源集合內**（`SOURCE_FILES` 48 筆／`REPO_SOURCE_FILES` 19 筆都不含）→ **清掉不需要重建、不影響 nightly、不影響今晚的窗口**。嚴重度低（只對 localhost 有效）。**這件事交 Walter 決定**（涉公開 repo 的憑證與刪檔；peer 也刻意不自行處理）。
 
 **(3) 「12-02 補丁是否在位」改用 sha 判定（比解析頁面文字權威）**
 
@@ -3459,6 +3461,43 @@ peer 的 apply 腳本 `--emit` 出來的位元組 sha，與影子 render 實際�
 4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）。
 
 **量測**：逐支 `git add -f`；`_post_chain_verify.py` 兩份副本 sha 一致、py_compile 通過；唯讀。
+
+## D082: 重建與發布已成功（新的 nightly_id、兩站一致）；還原權值 × 生產引擎的最終研究：**判定沒有翻面**；兩個網域／UA 的坑入檔
+
+**決策**：2026-12-02 04:40
+
+**(1) 01:00 那輪重建與發布成功**
+
+新的 nightly_id **`ef10b44663ee`**（marker status=ok）、publication `status=verified / report_status=verified / postflight_exit=0`；**兩站 payload 逐位相同（544,490 bytes、sha `428f07f69bdfa904`、同一 nightly_id）**；peer 端驗收 **PROBLEMS none、exit=0**（17 行、23 列、19 個數字樣式、332 個欄位全過、裁決碼 overall=FAIL、position_count 64 列）。
+→ **對 D078 的補充**：payload 比前一晚大 119KB，原因是 artifact 多了 `tail_t_correction` 與 `exdiv_event_table` 兩個新區塊（25 個頂層 key）→ **payload 變大了，但「頁面上看得見的數字」仍然只差第 23 列的 `generated_at`**（舊頁面程式不使用那兩個區塊）。D064 的數字一個字沒動（raw 0.005676／adj 0.006959、t 1.3906／1.7026）。
+
+**(2) 最後一項研究：生產引擎 × 還原權值 → 判定沒有翻面**
+
+母體＝凍結發佈 picks（1,608 場、2020-01-02～2026-11-24；它的 long 名單恰好就是價格矩陣的 271 檔，覆蓋 100%）；生產引擎 `simulate()`、AIV2、FILL-NEXT-OPEN、停損 −12%、N=6、基準線＝母體等權曲線（兩側同一條）；自我檢查＝重算的調整後收盤價與已發布的 `_price_matrix_adj.json` 逐格比對 **0 不符**。
+
+| 價格集 | 熔斷器 | 淨報酬 | MDD | 交易 | trim5/筆 | 中位數 | t | 除權息日停損 |
+|---|---|---|---|---|---|---|---|---|
+| raw | 關 | +167.71% | −67.83% | 999 | −0.363% | −1.183% | −1.53 | 30 |
+| 還原權值 | 關 | +90.03% | −73.30% | 1000 | −0.466% | −1.430% | −1.91 | 28 |
+| raw | 開 | +159.26% | −66.99% | 970 | −0.505% | −1.332% | −2.11 | 27 |
+| 還原權值 | 開 | +153.83% | −67.77% | 970 | −0.517% | −1.361% | −2.26 | 22 |
+
+→ ① **判定沒有翻面**：兩種價格集、熔斷器開或關，**每筆的修剪後平均與中位數都是負的、MDD −67%～−73%** → 「賺不到錢」**不是除權息假象**造成的。② 機制是真的但很小：落在除權息日的停損 30→28／27→22（約 2～3% 的出場），拿掉假虧損 MDD 反而更差。③ 兩組淨報酬的差是**尾端效應**：熔斷器開時 970 筆有 **797 筆完全相同**、top-10 幾乎同一組、總實現損益只差 3.6%；熔斷器關時差到 49%，但全在少數尾端交易的進出。
+→ **今晚不需要新增頁面內容**：第 20 列已有雙價格紀律（D059：S1 原始 +71.63% → 還原 +88.36%、MDD −69.54% → −67.20%，並明寫「MDD 仍是 −62%～−67%，判定不變」），第 21 列的部位數網格也已是生產引擎在同一母體上跑的（64 列、修剪後平均為正 0 組）→ 這份量測是同一母體同一引擎再加「還原權值」這一軸，**結論與頁面既有說法一致，只是把它講得更硬**。
+
+**(3) 兩個會踩的坑（入檔）**
+
+- **第二站是 `https://groovelab.dev`**；`groovelab.ddns.net` 已是舊位址（DNS 還解析到 86.247.165.221，但 80／443 都不通）。
+- **`groovelab.dev` 會 403 掉 urllib 的預設 UA**，抓它必須帶瀏覽器 UA。我的驗收腳本本來就用對的網域、也帶 UA ✓。
+
+**Decision**：
+
+1. **今晚不新增頁面內容**（(2) 的結論與頁面既有說法一致）；重建與發布已成功，兩站一致。
+2. **我的驗收不再依賴 peer 的 session workspace**：`_ai_verdict_codes_patched.py` 複製進 `scripts/_debug/`（workspace 會被清理，參照物消失就沒人驗得了），並**直接呼叫 peer 的 `scripts/_debug/_patch_state.py`** 作為第二意見（它自己從 marker 與 patched 副本現算）。
+3. **push 的內容守門白名單擴到 7 條**（三個引擎／publisher 路徑＋peer 的四個文件與唯讀量測程式）；引擎與 publisher 的內容守門不動。
+4. 判定不變（❌ 不建議以真錢跟隨；live 維持 AIV2）；「綁住的是 edge 不穩，不是『不可能』」照原樣保留。
+
+**量測**：peer 的還原權值 × 生產引擎量測（commit `f801979f8`，含「第一版做錯了」的作廢紀錄與「不宣稱的事」）；唯讀。
 
 **勘誤（2026-12-02 03:05）**：我把 sha 判定寫成「repo 路徑 → runtime 同一相對路徑」是**錯的**，runtime 沒有 `src/` 這種鏡像結構 → 兩項 runtime 檢查拿到 `sha=None` → 會是永久假紅。正確映射（已查 `pipeline_state.py` 的 `SOURCE_FILES`／`REPO_SOURCE_FILES`）：
 - repo 的 `scripts/X` → runtime 的 `RUNTIME\X`（**扁平，沒有 `scripts/` 前綴**）；
