@@ -231,10 +231,13 @@ runner 的第一件事不是閘門，是問「四個改動是否已經在位」�
 | 檔案 | 套用前 | 套用後 |
 |---|---|---|
 | `src/ai_ledger.py` | len 290249／`11ef42e4e0d20d0ea4a72186a38ca5cf93eb0a1534dcf0834f38a617e5d6fe39` | len 296019／**`2d547d0cf56aa7cb314ecfe3c09e6520945b2969b42d1f2945af3f06eda3bdc1`** |
-| `scripts/publish_ghpages_daily.ps1`（repo 與 runtime 兩份相同） | len 3532／`ec954eb931451c78bd9ca8e5d9e532865d04efc41897e0946b18399fa001172` | len 7568／**`a9c0f0f23c3fe56a6a7a84b2b90f5c1155426ff4c7da20744bffca4b3b1aeb07`** |
+| `scripts/publish_ghpages_daily.ps1`（repo 與 runtime 兩份相同） | len 3532／`ec954eb931451c78bd9ca8e5d9e532865d04efcf41897e0946b18399fa001172` | len 7568／**`a9c0f0f23c3fe56a6a7a84b2b90f5c1155426ff4c7da20744bffca4b3b1aeb07`** |
 
 這四個值可重現：`--emit-patched`／`--emit-publisher` 出來的位元組，與影子 render 實際拿去 render 的位元組 sha 相同
 （2026-12-02 01:04 各跑一次比對，四個 sha 全中）。
+
+
+> **2026-12-02 01:27 更正**：本節 publisher「套用前」的 sha 少了一個字（63 字），由協調者在比對時發現。實際值為 ec954eb931451c78bd9ca8e5d9e532865d04efcf41897e0946b18399fa001172（64 字）。本節四個值全部改由程式現算，見 scripts/_debug/_patch_state.py；任何手抄的雜湊值都不可信。
 
 ### 7.4 commit 訊息走檔案
 
