@@ -312,3 +312,46 @@ row 19 的完整句子：「同一段裡**整個資料庫的除權息事件是 0
 - `scripts/_debug/_engine_restored_weights.json`（結果，含每一筆交易）
 
 兩支都入版控：決策紀錄引用的每一個數字，其量測程式都不在 repo 裡就無法驗證。
+
+## 9. 21:10 窗口失敗之後（2026-12-02 21:10～22:00）
+
+### 9.1 失敗是安全擋下，不是故障
+
+12-02 的窗口在 gate 1 失敗（LastResult=3），repo 的兩個 hashed 檔案一個位元組都沒動。
+原因：gate 1 原本要求「patched render 必須是 17 行」，而 12-02 的資料讓 live 段第一次有成交 → `src/ai_ledger.py:2591` 的條件式揭露（`if ls and not ls.get('trades')`）正確地消失 → 頁面是 16 行。
+**未套用補丁的頁面用 12-02 的資料也是 16 行** → 這跟補丁無關，是期待值寫錯了。
+閘門已改成真正的不變量：**「補丁不得改變行數」**（patched 與 unpatched 同日比對），窗口日期也參數化（`--window-day`／`--window-end`），同一支 runner 排到 12-03 21:10（21:25 再跑一次）。
+
+### 9.2 三件原本被我列成卡點的事，查證後都不是卡點
+
+| 原本的疑慮 | 查證結果 | 需要誰動作 |
+|---|---|---|
+| 兩個 `_debug` 腳本不在推送白名單 → 12-03 的窗口 commit 推不出去 | 白名單比的是 `origin/main..HEAD` 的**已提交**路徑，工作樹比對也只針對那些路徑 → 未 commit 的 `_debug` 改動不在比較範圍 | 不需要 |
+| 改 `_debug` 腳本會讓 nightly 認證失敗 | `pipeline_state.py` 的 `SOURCE_FILES`／`REPO_SOURCE_FILES`／`REPORT_FRONTEND_FILES` 沒有任何 `_debug` 條目，runtime 也沒有這兩支 → 不在雜湊集合 | 不需要 |
+| 窗口的 commit 會帶到別人未提交的工作 | runner 用 `git commit -F <訊息檔> -- src/ai_ledger.py scripts/publish_ghpages_daily.ps1` 路徑限定 | 不需要 |
+
+### 9.3 我自己的驗收腳本有一個會假紅的錯（已修）
+
+`payload['live_metrics']` **沒有 `trades` 這個欄位**（`metrics()` 回傳的是權益曲線的統計量，`src/ai_ledger.py:1041-1056`）。
+我先前把「判定行數」改成由 `live_metrics.trades` 推導 → 那個值**永遠是 0** → 永遠期待 17 行 → 今晚 16 行的頁面**必定假紅**。
+已改成由 `payload['live_segment']['trades']` 推導（live 段自己的成交筆數，`_live_segment_facts`）。
+
+另外兩處同樣的問題，一併改成由 payload 推導、不寫死：
+
+| 檢查 | 舊的 | 新的 |
+|---|---|---|
+| `live_segment.state` | 必須是 `NOT_EVALUABLE` | 必須**與交易數一致**（0 筆 → `NOT_EVALUABLE`；有交易 → `EVALUABLE`，`src/ai_ledger.py:2860`） |
+| row 22 的字面標記 | 寫死 `0 筆成交`／`被動計價`／`NOT_EVALUABLE`／`買不起第` | 由 `live_segment` 推導：`N 筆成交`、`可評估性：<strong>STATE</strong>`；`被動計價` 只在 0 筆時要求；`買不起第` 只在差額為正時要求 |
+
+row 19 的七個數字（772／112／27／−383.71／−20.63…）來自固定 artifact `scripts/ai_ledger_extra_stats.json` 的 `long_universe` 區塊，不隨日期變動 → 那條檢查維持寫死是安全的。
+
+### 9.4 row 22 的第五條補丁：頁面不能自己打自己的嘴巴
+
+12-02 起 live 段第一次有成交，但 row 22 的那一段是**無條件**輸出的（`src/ai_ledger.py:3047-3055`）：它說「帳戶現在的部位**全部**是 live 段之前進場的」，又說「**這也是這一段沒有交易的原因**」——同一列裡會同時出現「N 筆成交」與「這一段沒有交易」。
+補丁第 11 條把這一段改成由資料推導：部位裡有幾檔是 live 段內進場的、成交筆數與買賣分拆、**現金到底夠不夠再開一檔**（`cash_shortfall` 的正負兩個分支），而「沒有交易的原因」只在真的沒有交易時才出現。
+補丁 dry run 已通過：11 個片段各只匹配一次、套用後可編譯、沒有寫任何檔。
+
+### 9.5 patched 頁面的 sha 改成現算
+
+runner 的冪等快路徑存著 patched 頁面的 byte image；補丁一改，那個 image 就過期（過期時 runner 會誤判補丁已套用）。
+現在改成：`_apply_1202_window.py --emit-patched` 產出後當場雜湊 → 寫回 runner → 讀回比對 → 一致才收工。沒有任何雜湊值是手抄的。
