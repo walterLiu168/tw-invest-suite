@@ -330,11 +330,13 @@ row 19 的完整句子：「同一段裡**整個資料庫的除權息事件是 0
 | 改 `_debug` 腳本會讓 nightly 認證失敗 | `pipeline_state.py` 的 `SOURCE_FILES`／`REPO_SOURCE_FILES`／`REPORT_FRONTEND_FILES` 沒有任何 `_debug` 條目，runtime 也沒有這兩支 → 不在雜湊集合 | 不需要 |
 | 窗口的 commit 會帶到別人未提交的工作 | runner 用 `git commit -F <訊息檔> -- src/ai_ledger.py scripts/publish_ghpages_daily.ps1` 路徑限定 | 不需要 |
 
-### 9.3 我自己的驗收腳本有一個會假紅的錯（已修）
+### 9.3 驗收腳本的判定行數：兩條路徑都對，但我先前的理由是錯的
 
-`payload['live_metrics']` **沒有 `trades` 這個欄位**（`metrics()` 回傳的是權益曲線的統計量，`src/ai_ledger.py:1041-1056`）。
-我先前把「判定行數」改成由 `live_metrics.trades` 推導 → 那個值**永遠是 0** → 永遠期待 17 行 → 今晚 16 行的頁面**必定假紅**。
-已改成由 `payload['live_segment']['trades']` 推導（live 段自己的成交筆數，`_live_segment_facts`）。
+頁面自己的條件式揭露（`src/ai_ledger.py:2591`：`if ls and not ls.get('trades')`）用的是 `live_segment.trades`。
+而 `live_metrics.trades` **也是** live 段的成交筆數（`src/ai_ledger.py:1527-1528`：`len([t for t in trades if date >= LIVE_START])`）→ **兩個欄位是同一個數**。
+
+我在 21:35 說「`live_metrics` 沒有 `trades` 欄位 → 那個值永遠是 0 → 今晚 16 行的頁面必定假紅」，那是**錯的**：`metrics()` 回傳的欄位裡確實沒有，但 `live_total` 在外面補了 `trades` 與 `closed_trades`（`src/ai_ledger.py:1524-1528`），所以原本的推導方式本來就對。
+程式最後仍讀 `live_segment.trades`（因為頁面的條件式揭露就是靠它；兩者同值，結果不變），但**理由改寫**，這一點記在這裡——數字對、理由錯，跟整份文件其他地方用的是同一個標準。
 
 另外兩處同樣的問題，一併改成由 payload 推導、不寫死：
 
@@ -350,6 +352,9 @@ row 19 的七個數字（772／112／27／−383.71／−20.63…）來自固定
 12-02 起 live 段第一次有成交，但 row 22 的那一段是**無條件**輸出的（`src/ai_ledger.py:3047-3055`）：它說「帳戶現在的部位**全部**是 live 段之前進場的」，又說「**這也是這一段沒有交易的原因**」——同一列裡會同時出現「N 筆成交」與「這一段沒有交易」。
 補丁第 11 條把這一段改成由資料推導：部位裡有幾檔是 live 段內進場的、成交筆數與買賣分拆、**現金到底夠不夠再開一檔**（`cash_shortfall` 的正負兩個分支），而「沒有交易的原因」只在真的沒有交易時才出現。
 補丁 dry run 已通過：11 個片段各只匹配一次、套用後可編譯、沒有寫任何檔。
+
+驗收腳本對 row 22 的現金那句只檢查**主張**（「現金不足以再開一檔」），兩種措辭都接受：12-02 那一輪的頁面還是舊的「買不起第 N 檔」，12-03 之後是新措辭，同一支腳本要讓兩輪都通過 → 檢查主張、不檢查措辭。
+（12-01 的頁面實測：5 檔部位、現金 101,911、等權每檔 131,542、差 29,631 → 差額為正，所以「不足以再開一檔」是正確的那個分支。）
 
 ### 9.5 patched 頁面的 sha 改成現算
 
