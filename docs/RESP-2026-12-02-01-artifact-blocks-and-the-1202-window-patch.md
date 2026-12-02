@@ -376,3 +376,26 @@ row 19 的七個數字（772／112／27／−383.71／−20.63…）來自固定
 
 runner 的冪等快路徑存著 patched 頁面的 byte image；補丁一改，那個 image 就過期（過期時 runner 會誤判補丁已套用）。
 現在改成：`_apply_1202_window.py --emit-patched` 產出後當場雜湊 → 寫回 runner → 讀回比對 → 一致才收工。沒有任何雜湊值是手抄的。
+
+### 9.5 12-03 窗口 gate 1 的演練（12-02 的資料，已過）
+
+`_shadow_render.py --patched` 在 12-02 的資料上跑：patched 與 unpatched 同為 **16 行**（12-02 失敗的那條閘門就是這個）、8 個字面標記全 OK、row 19 已是帳戶自己的窗口（2026-08-12～2026-12-02、75 個交易日）、該窗口內整個資料庫的除權息事件 0 筆 → **PROBLEMS none**。
+
+### 9.6 明文憑證：我先前的結論撤回，四選一的問卷前提不成立
+
+我在 12-02 稍早回報「公開 repo 裡有 13 支版控程式＋5 份歷史文件帶明文憑證」，並把處置方式交給 Walter 決定。今天用四種方法重查，**那個結論重現不出來**：
+
+| 查法 | 範圍 | 結果 |
+|---|---|---|
+| 高訊號簽章（Telegram token／URL 內嵌密碼／私密金鑰／assignment／auth header／JWT） | tw-invest-suite 工作樹 **4,663 個檔案** | **0 命中** |
+| 同樣的簽章 | 全部 **891 個 commit**（每個樹各掃一次） | **0 命中** |
+| 資料庫密碼的**字面值**（從 HKCU\Environment 讀，值不外洩） | 工作樹所有版控檔 | **0 命中** |
+| 同樣的字面值 | **整份差異歷史 11.4 GB**（`git log --all -p`） | **0 命中** |
+
+全機器的 16 個不同遠端也掃了：**Walter 自己的兩個公開 repo 都乾淨** —— `walterLiu168/tw-invest-suite`（140 份副本、2,078 個版控檔）與 `walterLiu168/SwingWar_Pro` 零命中；`walterLiu168/FB` 的 7 個命中全是佔位值（`password` 這個字面當預設值、`OPENAI_API_KEY` 這種環境變數名當預設值）。
+命中的全在**第三方 repo 自己的原始碼與文件**（openclaw、NVIDIA/NemoClaw、QuantDinger…）→ 那是他們的暴露，不是 Walter 的。
+
+唯一真實的命中在本機 runtime 的 `_debug\probe_data.py`／`probe_filter.py`／`probe_token.py`（三個 JWT）：**不在版控、不在公開站、不在任何 repo**。
+
+→ **那個四選一的問卷作廢。** 不需要旋轉、不需要重寫歷史、不需要改那 13 支程式（從頭到尾就沒動過它們）。
+若要收尾，只剩三個本機 runtime 的 probe JWT：刪掉或讓它們過期即可，零重建成本、零對外影響。
