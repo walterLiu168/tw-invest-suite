@@ -406,3 +406,18 @@ runner 的冪等快路徑存著 patched 頁面的 byte image；補丁一改，�
 $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','User')
 ```
 實測：新值 28 字元、讀 DB OK（3,719,158 列、max date 2026-12-02）；舊值 44 字元 → `Access denied for user 'root'@'localhost' (using password: YES)`。
+
+### 9.7 12-03 00:30 的每日鏈驗收是紅的：兩盞燈，原因都查清了
+
+`tw-invest-suite-post-chain-verify-daily`（12-03 00:30）exit 1、`tw-invest-suite-daily-chain-audit`（00:30）exit 10。逐條查證：
+
+| 紅燈 | 原因 | 會不會自己清掉 |
+|---|---|---|
+| `page.github_pages`／`page.groovelab` FAIL：8 個補丁標記不在頁面上 | 補丁今晚 21:10 才上線 → 昨晚那一輪的頁面本來就沒有那 8 個標記 | **會**（今晚 21:30 的 nightly 渲染 patched 頁面 → 00:30 的驗收看得到標記） |
+| `chain.audit` exit=10 | 本機自 2026-09-12 07:52 就沒關過機、`powercfg /lastwake` 記錄數 0 → 睡眠喚醒證明**從來沒有真的發生過**（上一次收據 2026-11-24 的狀態就是 `ran_without_sleep_event`） | **不會**（要一次受控的 suspend→wake） |
+
+**這兩盞燈不會卡住發布**：`postflight_daily.py` 只判 8 個任務（daily-report／yfinance／health-check／sync-legacy／publish／company-refresh／metadata-backfill／market-screen），這兩個不在清單裡 → 不會形成「rc 停在 1 的自我封鎖」（12-03 00:05 的 postflight rc=0 即為證）。
+
+**睡眠喚醒那一對今晚也不會動到發布**：`scripts/sleep_wake_proof.ps1 -Mode arm` 只有在 `scripts/_debug/sleep_wake_proof.armed` 這個一次性授權檔存在時才會真的 suspend（授權用掉即刪）；實測授權檔不存在 → arm 會 `not armed`、exit 0 → 23:35 不會把發布中途弄睡。
+
+順帶一條好消息：協調者 00:30 那輪的記錄裡，`window_patch.repo.ai_ledger.py` 的 `post=3986c7b6…` 正是我 patched 副本的 sha → 他那份頁面補丁的 diff 已經對我的補丁對齊了 ✓。
