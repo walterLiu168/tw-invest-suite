@@ -397,7 +397,7 @@ runner 的冪等快路徑存著 patched 頁面的 byte image；補丁一改，�
 → 正確的說法只有一句：**我的掃描無法重現，也無法推翻**；把它寫成「前提不成立、問卷作廢」是拿掃描器的盲點當結論，帳本不能這樣改答案。
 （我先前那句「Walter 的兩個公開 repo 乾淨」也同樣不可靠：它只是「我的樣式 0 命中」，不是「沒有憑證」。）
 
-**後續（Walter 批准、peer 執行）**：DB 憑證已輪替（帳號其實是 `root@%`）、13 支程式已清乾淨、新值已寫入 `HKCU\Environment\TW_DB_PASSWORD`、歷史改寫在獨立 clone 裡做（四道閘門過了才 force-push，排在今晚 21:40 之後）。
+**後續（Walter 批准、peer 執行）**：DB 憑證已輪替（帳號其實是 `root@%`）、13 支程式已清乾淨、新值已寫入 `HKCU\Environment\TW_DB_PASSWORD`；**歷史改寫已放棄（見 §9.8）** —— 我先前寫「四道閘門過了才 force-push，排在今晚 21:40 之後」那一段作廢。
 **認證鏈沒有受影響**：清理那批在 23:12 的認證之前就到位了 → 77 個 source hash 全部相符 → 認證仍然有效（我現算過，不是照抄）。
 
 **實務影響**：已經在跑的行程（我的 session、peer 的 shell）繼承的是登入時的舊環境 → 讀 DB 會 `Access denied`；**排程任務不受影響**（Task Scheduler 從登錄檔建環境，不是登入時的快照）→ catch-up／publish／postflight／窗口／每日驗收照常。
@@ -421,3 +421,29 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 **睡眠喚醒那一對今晚也不會動到發布**：`scripts/sleep_wake_proof.ps1 -Mode arm` 只有在 `scripts/_debug/sleep_wake_proof.armed` 這個一次性授權檔存在時才會真的 suspend（授權用掉即刪）；實測授權檔不存在 → arm 會 `not armed`、exit 0 → 23:35 不會把發布中途弄睡。
 
 順帶一條好消息：協調者 00:30 那輪的記錄裡，`window_patch.repo.ai_ledger.py` 的 `post=3986c7b6…` 正是我 patched 副本的 sha → 他那份頁面補丁的 diff 已經對我的補丁對齊了 ✓。
+
+### 9.8 歷史改寫：量測之後決定放棄，force-push 不執行（2026-12-03）
+
+我 §9.6 寫「歷史改寫在獨立 clone 裡做（四道閘門過了才 force-push，排在今晚 21:40 之後）」——**那一段作廢**：改寫被逐項量測後判定為「安全貢獻為零、資料損壞 24 個 JSON」，所以不執行 force-push。
+
+| 量測 | 結果 |
+|---|---|
+| 改寫動到的檔案 | 47 檔、305 處 |
+| 被取代的內容（逐位還原，只看形狀不印值） | **每一處都是剛好 4 個純數字** → 規則是「任何 4 位數字」的子字串取代，不是針對憑證 |
+| 命中位置 | ticker 代號、float 片段、文件行號、檔名雜湊 → 全是合法資料 |
+| 改寫後無法解析的 .json | **24 個**（含認證用 artifact `scripts/ai_ledger_extra_stats.json`、`public/data/chips.json`） |
+| 改寫後數字被位移的 .json | **40 個** |
+| 改寫前的樹裡 `password=` 賦值 | **0 筆**（真正該清的憑證在 2026-09-21 的 commit `a6eb0586a` 就已清完，63 個檔案） |
+| 舊 DB 密碼（44 字元）在原始歷史 896 個 commit、全部路徑 | **0 命中** |
+| 舊 DB 密碼在改寫後歷史 696 個 commit | **0 命中** |
+| 舊 DB 密碼在我的工作樹（788 檔，含未追蹤） | **0 命中** |
+
+**那個 44 字元是從哪裡量到的**（這是協調者唯一還沒闢掉的變數，現在關掉了）：它是**我行程環境裡 `TW_DB_PASSWORD` 的登入時快照**（`os.environ` 現算＝44 字元），不是從任何檔案或版控讀到的；輪替後 `HKCU\Environment\TW_DB_PASSWORD` 是 28 字元。用 44 字元讀 DB 會 `Access denied for user 'root'@'localhost'`，用 28 字元讀得到 3,719,158 列（max date 2026-12-02）。我用 `git grep -F -f <樣式檔>`（樣式寫在檔案裡，不進命令列）掃過原始歷史 896 個 commit 的全部路徑 → 0 命中 → **它從未以可用形式進過版控**。
+
+**憑證位置的正確施工範圍是空的**：在改寫前的樹裡，4 位數值類別出現於 47 個檔案、**憑證位置（關鍵字＋引號包住的值）0 處** → 「關鍵字＋引號值」這條規則在那 47 個檔案裡沒有東西可取代；committed tree 裡真正的憑證位置是 0 筆 → **不需要 tree-filter v2**。
+
+**被否掉的選項**：(a) 把 91 個「含該值」的檔案改成讀 `TW_DB_PASSWORD` —— 那些是 `public/data/*.json` 的普通資料，改了會再毀一次資料；(b) 重跑改寫 —— 沒有東西可清，唯一效果是把公開頁面的數字改壞。
+
+**留下的工具與狀態**：`scripts/_debug/_verify_credential_only_diff.py`（五項獨立閘門，29 秒，exit 0/1；對壞改寫實測：305 處非憑證位置、24 個壞 json、40 個數字位移、PROBLEMS 307）與 `scripts/_debug/_realign_after_force_push.py`（force-push 後用 `reset --mixed` 對齊，不動工作樹）。協調者的 tree-filter 與 `_repair_rotated_credential.py` 標成「已否決、不可使用」，保留作紀錄。
+
+**對今晚的影響**：沒有 force-push → 歷史不換 SHA → 我的兩筆 doc commit 不需要重新對齊，21:20／21:40 的內容守門照原計畫推；21:10 窗口與 21:30 nightly 完全不受影響。
