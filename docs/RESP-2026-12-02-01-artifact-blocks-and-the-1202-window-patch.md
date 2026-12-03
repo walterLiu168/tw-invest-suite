@@ -422,28 +422,41 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 
 順帶一條好消息：協調者 00:30 那輪的記錄裡，`window_patch.repo.ai_ledger.py` 的 `post=3986c7b6…` 正是我 patched 副本的 sha → 他那份頁面補丁的 diff 已經對我的補丁對齊了 ✓。
 
-### 9.8 歷史改寫：量測之後決定放棄，force-push 不執行（2026-12-03）
+### 9.8 歷史改寫：壞的那一版作廢，但我「沒有東西可清」的結論本身是錯的（2026-12-03）
 
-我 §9.6 寫「歷史改寫在獨立 clone 裡做（四道閘門過了才 force-push，排在今晚 21:40 之後）」——**那一段作廢**：改寫被逐項量測後判定為「安全貢獻為零、資料損壞 24 個 JSON」，所以不執行 force-push。
+我 §9.6 寫「歷史改寫在獨立 clone 裡做（四道閘門過了才 force-push，排在今晚 21:40 之後）」——**那一段作廢**。
+
+**先說我這一節後來自己推翻的部分**：我當時判定「安全貢獻為零、沒有東西可清」，那是用**我自己那條有洞的憑證位置規則**（少了「keyword 後可有一個引號」→ JSON key 形態 `"xxx": "值"` 完全抓不到）掃出來的。用修正後的規則重掃，committed tree 裡**有 20 處真正的憑證位置**（同一個 16 字元權杖，分散在 19 個被版控追蹤的檔案）。**「沒有東西可清」錯了**；「那份壞改寫不該推」沒錯。兩件事分開算。
 
 | 量測 | 結果 |
 |---|---|
-| 改寫動到的檔案 | 47 檔、305 處 |
+| 壞改寫動到的檔案 | 47 檔、305 處 |
 | 被取代的內容（逐位還原，只看形狀不印值） | **每一處都是剛好 4 個純數字** → 規則是「任何 4 位數字」的子字串取代，不是針對憑證 |
 | 命中位置 | ticker 代號、float 片段、文件行號、檔名雜湊 → 全是合法資料 |
-| 改寫後無法解析的 .json | **24 個**（含認證用 artifact `scripts/ai_ledger_extra_stats.json`、`public/data/chips.json`） |
-| 改寫後數字被位移的 .json | **40 個** |
-| 改寫前的樹裡 `password=` 賦值 | **0 筆**（真正該清的憑證在 2026-09-21 的 commit `a6eb0586a` 就已清完，63 個檔案） |
+| 壞改寫後無法解析的 .json | **24 個**（含認證用 artifact `scripts/ai_ledger_extra_stats.json`、`public/data/chips.json`） |
+| 壞改寫後數字被位移的 .json | **40 個** |
+| 壞改寫有沒有碰到真正的憑證 | **完全沒有**（tree-filter 對那 19 個檔案一個字都沒改） |
 | 舊 DB 密碼（44 字元）在原始歷史 896 個 commit、全部路徑 | **0 命中** |
-| 舊 DB 密碼在改寫後歷史 696 個 commit | **0 命中** |
+| 舊 DB 密碼在壞改寫後歷史 696 個 commit | **0 命中** |
 | 舊 DB 密碼在我的工作樹（788 檔，含未追蹤） | **0 命中** |
 
-**那個 44 字元是從哪裡量到的**（這是協調者唯一還沒闢掉的變數，現在關掉了）：它是**我行程環境裡 `TW_DB_PASSWORD` 的登入時快照**（`os.environ` 現算＝44 字元），不是從任何檔案或版控讀到的；輪替後 `HKCU\Environment\TW_DB_PASSWORD` 是 28 字元。用 44 字元讀 DB 會 `Access denied for user 'root'@'localhost'`，用 28 字元讀得到 3,719,158 列（max date 2026-12-02）。我用 `git grep -F -f <樣式檔>`（樣式寫在檔案裡，不進命令列）掃過原始歷史 896 個 commit 的全部路徑 → 0 命中 → **它從未以可用形式進過版控**。
+**那個 44 字元是從哪裡量到的**（協調者唯一還沒闢掉的變數，已關掉）：它是**我行程環境裡 `TW_DB_PASSWORD` 的登入時快照**（`os.environ` 現算＝44 字元），不是從任何檔案或版控讀到的；輪替後 `HKCU\Environment\TW_DB_PASSWORD` 是 28 字元。用 44 字元讀 DB 會 `Access denied for user 'root'@'localhost'`，用 28 字元讀得到 3,719,158 列（max date 2026-12-02）。我用 `git grep -F -f <樣式檔>`（樣式寫在檔案裡，不進命令列）掃過原始歷史 896 個 commit 的全部路徑 → 0 命中 → **它從未以可用形式進過版控**。
 
-**憑證位置的正確施工範圍是空的**：在改寫前的樹裡，4 位數值類別出現於 47 個檔案、**憑證位置（關鍵字＋引號包住的值）0 處** → 「關鍵字＋引號值」這條規則在那 47 個檔案裡沒有東西可取代；committed tree 裡真正的憑證位置是 0 筆 → **不需要 tree-filter v2**。
+**真正的憑證位置清單**（用修正後的規則，committed tip 7f4565c73d）：23 處、4 個不同的值。
 
-**被否掉的選項**：(a) 把 91 個「含該值」的檔案改成讀 `TW_DB_PASSWORD` —— 那些是 `public/data/*.json` 的普通資料，改了會再毀一次資料；(b) 重跑改寫 —— 沒有東西可清，唯一效果是把公開頁面的數字改壞。
+| 形態 | 長度 | 次數 | 位置 |
+|---|---|---|---|
+| A（關鍵字＋引號值） | 16 | **20** | `src/_check_company.py`、`_check_industry.py`、`_check_latest.py`、`_check_names.py`、`_daily_backfill.py`、`_picks.py`、`_picks2.py`、`_rerun_screen.py`、`_sanity.py`、`_sanity2.py`、`_sync_legacy_tables.py`、`_yfinance_daily.py`（12 支）、`scripts/_debug/check_openalice_health.py`、`docs/chatgpt_debug/2026-09-04-06`／`-07`／`2026-09-05-01`／`-02`／`2026-09-08-01`（5 份）、`docs/handoff_chatgpt.md`（2 處） |
+| B2（環境變數賦值） | 18 | 1 | `.env.example:5` → 佔位符 |
+| B2 | 38 | 1 | **我這份文件第 406 行的誤判**（下面說明） |
+| B2 | 6 | 1 | `docs/data-schema.md:9` → 佔位符 |
 
-**留下的工具與狀態**：`scripts/_debug/_verify_credential_only_diff.py`（五項獨立閘門，29 秒，exit 0/1；對壞改寫實測：305 處非憑證位置、24 個壞 json、40 個數字位移、PROBLEMS 307）與 `scripts/_debug/_realign_after_force_push.py`（force-push 後用 `reset --mixed` 對齊，不動工作樹）。協調者的 tree-filter 與 `_repair_rotated_credential.py` 標成「已否決、不可使用」，保留作紀錄。
+**B2 會誤判我自己的文件**：我 §9.6 第 406 行是那個修法 `$env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','User')`，B2 的引號是選用的 → 它把值抓成 `[Environment]::GetEnvironmentVariable(`（38 字元）→ 誤判成憑證位置。建議 B2 收緊成「值必須有引號」或「值不得以 `[` 開頭」（20 處真憑證都是 form A 且有引號 → 收緊後一個不漏）。兩個佔位符也該排除。
 
-**對今晚的影響**：沒有 force-push → 歷史不換 SHA → 我的兩筆 doc commit 不需要重新對齊，21:20／21:40 的內容守門照原計畫推；21:10 窗口與 21:30 nightly 完全不受影響。
+**這 19 個檔案全部被版控追蹤，而且工作樹裡 23 處一個都沒清掉**（我這邊看到的 73 個已追蹤修改是另一批：db_client.py 等一般開發工作，不是憑證清理）→ force-push 之後必須把清理後的版本一起 commit，否則下一次任何 commit 都會把那個權杖寫回歷史。
+
+**被否掉的選項**：(a) 那份「任何 4 位數字」的壞改寫 —— 毀 24 個 JSON、40 個數字位移，而且完全沒碰到真憑證，安全貢獻為零；(b) 把 91 個「含該值」的檔案改成讀 `TW_DB_PASSWORD` —— 那些是 `public/data/*.json` 的普通資料，改了會再毀一次資料。**被推翻的**：我的「沒有東西可清所以不必改寫」—— 有東西可清（20 處）。
+
+**留下的工具與狀態**：`scripts/_debug/_verify_credential_only_diff.py`（獨立閘門，29 秒，exit 0/1；**規則來源改成直接 import 協調者的 `scripts/_debug/_credential_rules.py`**，掃描／改寫／閘門三者不會漂移；新增 check 0 列出舊樹的憑證位置；對壞改寫實測：305 處非憑證位置、24 個壞 json、40 個數字位移、PROBLEMS 307）與 `scripts/_debug/_realign_after_force_push.py`（force-push 後用 `reset --mixed` 對齊，不動工作樹）。協調者的規則自測在我這邊跑 **0 failure**（6 正案例＋7 負案例＋混合格＋JSON 仍可解析＋positions/redact 一致）。壞改寫的 tree-filter 與 `_repair_rotated_credential.py` 標成「已否決、不可使用」，保留作紀錄。
+
+**對今晚的影響**：那 19 個檔案**都不在認證雜湊集合**（REPO_SOURCE_FILES／SOURCE_FILES 都沒有 `src/_*.py`、`scripts/_debug/check_openalice_health.py`、`docs/*`）→ 改寫不會碰到 21:30 nightly 的認證來源，21:10 窗口與 nightly 的輸入不受影響。若改寫重跑後確定要 force-push，歷史會換掉所有 SHA → 我的 doc commit 會變孤兒 → 我在 21:10 前用 `reset --mixed` 對齊，窗口 commit 就落在新基線上。
