@@ -442,21 +442,25 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 
 **那個 44 字元是從哪裡量到的**（協調者唯一還沒闢掉的變數，已關掉）：它是**我行程環境裡 `TW_DB_PASSWORD` 的登入時快照**（`os.environ` 現算＝44 字元），不是從任何檔案或版控讀到的；輪替後 `HKCU\Environment\TW_DB_PASSWORD` 是 28 字元。用 44 字元讀 DB 會 `Access denied for user 'root'@'localhost'`，用 28 字元讀得到 3,719,158 列（max date 2026-12-02）。我用 `git grep -F -f <樣式檔>`（樣式寫在檔案裡，不進命令列）掃過原始歷史 896 個 commit 的全部路徑 → 0 命中 → **它從未以可用形式進過版控**。
 
-**真正的憑證位置清單**（用修正後的規則，committed tip 7f4565c73d）：23 處、4 個不同的值。
+**用修正後的規則，committed tip 的憑證位置有 23 處、4 個不同的值 —— 但只有 1 個是真正的憑證**（我先前把其中一個說成「權杖」，那是錯的，已更正）：
 
-| 形態 | 長度 | 次數 | 位置 |
-|---|---|---|---|
-| A（關鍵字＋引號值） | 16 | **20** | `src/_check_company.py`、`_check_industry.py`、`_check_latest.py`、`_check_names.py`、`_daily_backfill.py`、`_picks.py`、`_picks2.py`、`_rerun_screen.py`、`_sanity.py`、`_sanity2.py`、`_sync_legacy_tables.py`、`_yfinance_daily.py`（12 支）、`scripts/_debug/check_openalice_health.py`、`docs/chatgpt_debug/2026-09-04-06`／`-07`／`2026-09-05-01`／`-02`／`2026-09-08-01`（5 份）、`docs/handoff_chatgpt.md`（2 處） |
-| B2（環境變數賦值） | 18 | 1 | `.env.example:5` → 佔位符 |
-| B2 | 38 | 1 | **我這份文件第 406 行的誤判**（下面說明） |
-| B2 | 6 | 1 | `docs/data-schema.md:9` → 佔位符 |
+| 形態 | 長度 | 次數 | 性質（我獨立量過） | 位置 |
+|---|---|---|---|---|
+| A（關鍵字＋引號值） | 16 | **20** | **佔位符，不是憑證**：純大寫、無數字、無小寫、12 個相異字元、字面含 `DB_PASSWORD`、不含 REAL/CHANGE/YOUR/XXX → 描述性佔位符，`redact` 掉沒有意義 | `src/_check_company.py`、`_check_industry.py`、`_check_latest.py`、`_check_names.py`、`_daily_backfill.py`、`_picks.py`、`_picks2.py`、`_rerun_screen.py`、`_sanity.py`、`_sanity2.py`、`_sync_legacy_tables.py`、`_yfinance_daily.py`（12 支）、`scripts/_debug/check_openalice_health.py`、`docs/chatgpt_debug/2026-09-04-06`／`-07`／`2026-09-05-01`／`-02`／`2026-09-08-01`（5 份）、`docs/handoff_chatgpt.md`（2 處） |
+| B2（環境變數賦值） | 18 | 1 | 佔位符（`.env.example`） | `.env.example:5` |
+| B2 | 38 | 1 | **我這份文件第 406 行的誤判**（下面說明） | `docs/RESP-2026-12-02-01-…md:406` |
+| B2 | 6 | 1 | 佔位符（schema 說明） | `docs/data-schema.md:9` |
 
-**B2 會誤判我自己的文件**：我 §9.6 第 406 行是那個修法 `$env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','User')`，B2 的引號是選用的 → 它把值抓成 `[Environment]::GetEnvironmentVariable(`（38 字元）→ 誤判成憑證位置。建議 B2 收緊成「值必須有引號」或「值不得以 `[` 開頭」（20 處真憑證都是 form A 且有引號 → 收緊後一個不漏）。兩個佔位符也該排除。
+**真正的憑證是那個 4 字元的舊 dev 密碼，它不在 tip、在歷史裡**：我獨立從舊 commit 的 form-B 位置（`scripts/db_client.py` 的 `os.environ.get('TW_DB_PASSWORD', …)` 預設引數）找出它，全歷史足跡＝**144 個 commit、40 個路徑、原 tip 0 處**（唯一 blob 112 個、每 blob 123 處、3,707 個 (commit, path) 對；協調者用「每個 commit 的樹」計數得 4,362 處 —— 兩者單位不同，形狀一致）。它在 2026-09-21 的 commit `a6eb0586a` 就從 tip 清掉了，只留在舊 commit 裡；它早已失效且只在 localhost 用過。
 
-**這 19 個檔案全部被版控追蹤，而且工作樹裡 23 處一個都沒清掉**（我這邊看到的 73 個已追蹤修改是另一批：db_client.py 等一般開發工作，不是憑證清理）→ force-push 之後必須把清理後的版本一起 commit，否則下一次任何 commit 都會把那個權杖寫回歷史。
+**所以 v2 改寫的形狀是對的**：只動舊 commit 的憑證位置、**tip 的樹逐位不變** → 公開頁面、所有 JSON、認證雜湊全部不受影響。v1 之所以毀資料，是因為它按**子字串**取代 4 位數字（連 ticker、float 片段、行號一起改），而不是只動憑證位置。
 
-**被否掉的選項**：(a) 那份「任何 4 位數字」的壞改寫 —— 毀 24 個 JSON、40 個數字位移，而且完全沒碰到真憑證，安全貢獻為零；(b) 把 91 個「含該值」的檔案改成讀 `TW_DB_PASSWORD` —— 那些是 `public/data/*.json` 的普通資料，改了會再毀一次資料。**被推翻的**：我的「沒有東西可清所以不必改寫」—— 有東西可清（20 處）。
+**B2 會誤判我自己的文件**：我 §9.6 第 406 行是那個修法 `$env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','User')`，B2 的引號是選用的 → 它把值抓成 `[Environment]::GetEnvironmentVariable(`（38 字元）→ 誤判成憑證位置。建議 B2 收緊成「值必須有引號」或「值不得以 `[` 開頭」（20 處佔位符都是 form A 且有引號 → 收緊後一個不漏）。兩個佔位符也該排除。
+
+**那 19 個帶著佔位符的檔案全部被版控追蹤，但它們帶的不是秘密** → 不需要為了清憑證 commit 任何東西，也不存在「下次 commit 會把秘密寫回歷史」的風險（真正帶著真憑證位置的工作樹檔案全部未被版控追蹤）。
+
+**被否掉的選項**：(a) v1 那份「任何 4 位數字」的壞改寫 —— 毀 24 個 JSON、40 個數字位移，而且完全沒碰到真憑證，安全貢獻為零；(b) 把 91 個「含該值」的檔案改成讀 `TW_DB_PASSWORD` —— 那些是 `public/data/*.json` 的普通資料，改了會再毀一次資料。**被推翻的**：我的「沒有東西可清所以不必改寫」—— 有東西可清（在歷史裡，144 個 commit）；**也被推翻的**：我第二次說的「20 處同一個 16 字元權杖」—— 那是佔位符。
 
 **留下的工具與狀態**：`scripts/_debug/_verify_credential_only_diff.py`（獨立閘門，29 秒，exit 0/1；**規則來源改成直接 import 協調者的 `scripts/_debug/_credential_rules.py`**，掃描／改寫／閘門三者不會漂移；新增 check 0 列出舊樹的憑證位置；對壞改寫實測：305 處非憑證位置、24 個壞 json、40 個數字位移、PROBLEMS 307）與 `scripts/_debug/_realign_after_force_push.py`（force-push 後用 `reset --mixed` 對齊，不動工作樹）。協調者的規則自測在我這邊跑 **0 failure**（6 正案例＋7 負案例＋混合格＋JSON 仍可解析＋positions/redact 一致）。壞改寫的 tree-filter 與 `_repair_rotated_credential.py` 標成「已否決、不可使用」，保留作紀錄。
 
-**對今晚的影響**：那 19 個檔案**都不在認證雜湊集合**（REPO_SOURCE_FILES／SOURCE_FILES 都沒有 `src/_*.py`、`scripts/_debug/check_openalice_health.py`、`docs/*`）→ 改寫不會碰到 21:30 nightly 的認證來源，21:10 窗口與 nightly 的輸入不受影響。若改寫重跑後確定要 force-push，歷史會換掉所有 SHA → 我的 doc commit 會變孤兒 → 我在 21:10 前用 `reset --mixed` 對齊，窗口 commit 就落在新基線上。
+**對今晚的影響：零**。v2 只動舊 commit 的憑證位置、**tip 的樹逐位不變** → tip 的認證雜湊、公開頁面、所有 JSON 全部不變。那 19 個帶佔位符的檔案也不在認證雜湊集合（`REPO_SOURCE_FILES`／`SOURCE_FILES` 都沒有 `src/_*.py`、`scripts/_debug/check_openalice_health.py`、`docs/*`）→ 21:10 窗口與 21:30 nightly 的輸入不受影響。唯一要處理的是 force-push 會換掉所有 SHA → 我的 doc commit 會變孤兒 → 我在 21:10 前用 `reset --mixed` 對齊，窗口 commit 就落在新基線上。
