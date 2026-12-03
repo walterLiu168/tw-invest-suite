@@ -1,8 +1,20 @@
 ﻿# The only scheduled publisher. Wait for the actual nightly, then certify and publish.
-# WaitMinutes budget covers the typical 21:30 → about 23:02 nightly duration
-# plus a safety margin. The 22:50 publisher normally waits about 12 minutes;
-# a 130-minute budget gives it an absolute 01:00 deadline. Set to 10 only for manual one-off debugging
-# when you know the chain is already finished.
+# The wait budget is DERIVED from the two scheduled tasks' own settings, and
+# it has to satisfy BOTH limits at once:
+#
+#   publisher_deadline = min( nightly_start + stage_budget + buffer,
+#                         publish_start + task_limit - publish_duration )
+#
+# The first term is how long the nightly may still need (its own execution
+# limit plus a margin, measured from the session it started).  The second
+# term is how long THIS task is allowed to run: the publish work needs its
+# own room after the wait ends.  The stricter of the two wins.
+#
+# Both numbers come from the tasks themselves, so they cannot drift apart
+# again: if the nightly's limit is raised and this task's limit is not, the
+# wait budget stops at this task's limit instead of promising a deadline it
+# cannot keep.  Set -WaitMinutes 10 only for manual one-off debugging when
+# you know the chain is already finished.
 #
 # It also waits for the two producers that run after the nightly (company-refresh
 # at 23:25 and sync-legacy at 23:30), because the postflight's company_null check
@@ -10,12 +22,72 @@
 # check, which skipped the Groove-Lab sync and the Telegram push and left the live
 # site one session behind until the after-midnight catch-up ran.
 [CmdletBinding()]
-param([switch]$PrepareOnly, [int]$WaitMinutes = 130)
+param([switch]$PrepareOnly, [int]$WaitMinutes = 0)
 $ErrorActionPreference = 'Stop'
 $env:PYTHONIOENCODING = 'utf-8'
 $env:PYTHONUTF8 = '1'
 Set-Location 'C:\Users\icemo\Projects\tw-invest-suite\scripts'
-$deadline = (Get-Date).AddMinutes($WaitMinutes)
+# ---- the wait budget: derived, unless a value was given on the command line
+$deadline = $null
+if ($WaitMinutes -gt 0) {
+    $deadline = (Get-Date).AddMinutes($WaitMinutes)
+    Write-Output ("publisher wait budget: {0} minutes (given on the command line)" -f $WaitMinutes)
+} else {
+    $now = Get-Date
+    $buffer = 15           # minutes of margin after the nightly's own limit
+    $publishDuration = 50  # minutes the publish work needs once the wait ends
+    $stageBudget = 0
+    $taskLimit = 0
+    $nightlyStart = $null
+    try {
+        $nightlyTask = Get-ScheduledTask -TaskName 'tw-invest-suite-daily-report' -ErrorAction SilentlyContinue
+        if ($nightlyTask) {
+            $limit = [string]$nightlyTask.Settings.ExecutionTimeLimit
+            if ($limit -and $limit -ne 'PT0S') {
+                $stageBudget = [int][math]::Floor([System.Xml.XmlConvert]::ToTimeSpan($limit).TotalMinutes)
+            }
+            $timeOfDay = $null
+            foreach ($tr in $nightlyTask.Triggers) {
+                if ($tr.StartBoundary) {
+                    if ($tr.StartBoundary -is [datetime]) {
+                        $timeOfDay = ([datetime]$tr.StartBoundary).ToString('HH:mm:ss')
+                    } else {
+                        $s = [string]$tr.StartBoundary
+                        if ($s -match 'T(\d{2}:\d{2}:\d{2})') { $timeOfDay = $Matches[1] }
+                    }
+                    break
+                }
+            }
+            if ($timeOfDay) {
+                $startToday = [datetime]::ParseExact((Get-Date -Format 'yyyy-MM-dd') + ' ' + $timeOfDay, 'yyyy-MM-dd HH:mm:ss', $null)
+                if ($startToday -gt $now) { $startToday = $startToday.AddDays(-1) }
+                $nightlyStart = $startToday
+            }
+            $nightlyInfo = $nightlyTask | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue
+            if ($nightlyInfo -and $nightlyStart -and $nightlyInfo.LastRunTime -gt $nightlyStart) {
+                $nightlyStart = $nightlyInfo.LastRunTime
+            }
+        }
+        $ownTask = Get-ScheduledTask -TaskName 'tw-invest-suite-publish' -ErrorAction SilentlyContinue
+        if ($ownTask) {
+            $limit = [string]$ownTask.Settings.ExecutionTimeLimit
+            if ($limit -and $limit -ne 'PT0S') {
+                $taskLimit = [int][math]::Floor([System.Xml.XmlConvert]::ToTimeSpan($limit).TotalMinutes)
+            }
+        }
+    } catch {
+        Write-Output ("the scheduled tasks could not be read ({0}); using the old 130-minute budget" -f $_.Exception.Message)
+    }
+    if ($stageBudget -le 0) { $stageBudget = 115 }
+    if ($taskLimit -le 0) { $taskLimit = 130 }
+    if (-not $nightlyStart) { $nightlyStart = $now }
+    $nightlyDeadline = $nightlyStart.AddMinutes($stageBudget + $buffer)
+    $taskDeadline = $now.AddMinutes($taskLimit - $publishDuration)
+    if ($nightlyDeadline -lt $taskDeadline) { $deadline = $nightlyDeadline } else { $deadline = $taskDeadline }
+    $WaitMinutes = [int][math]::Floor(($deadline - $now).TotalMinutes)
+    if ($WaitMinutes -le 0) { $WaitMinutes = 1 }
+    Write-Output ("publisher wait budget: {0} minutes (nightly {1} + {2} limit + {3} margin -> {4}; this task {5} limit - {6} publish -> {7}; the stricter one wins)" -f $WaitMinutes, $nightlyStart.ToString('MM-dd HH:mm'), $stageBudget, $buffer, $nightlyDeadline.ToString('MM-dd HH:mm'), $taskLimit, $publishDuration, $taskDeadline.ToString('MM-dd HH:mm'))
+}
 # Wait for the nightly whichever task started it.  The scheduled daily-report
 # task is not the only one: the hourly catch-up can start a nightly too, and
 # publishing against a state file that a running nightly is about to replace

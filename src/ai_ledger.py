@@ -1608,7 +1608,8 @@ def build(date: str) -> dict:
                                  shadow_equity, extra_stats)
     live_segment = _live_segment_facts(result)
     final_verdict = _verdict_lines(total, live_total, shadow_total,
-                                   signal_stats, extra_stats, live_segment)
+                                   signal_stats, extra_stats, live_segment,
+                                   shadow_conc)
 
     kind, note = verdict_line(total, rolling_row)
     live_kind, live_note = verdict_line(live_total, {})
@@ -2477,7 +2478,7 @@ def _signal_stats(runs_by_date, published_dates, account_equity,
 
 
 def _verdict_lines(account, live, shadow, signal_stats, extra,
-                   live_segment=None) -> list[dict]:
+                   live_segment=None, shadow_conc=None) -> list[dict]:
     """What the page says first: one fact per line (D055 / D058).
 
     The wording is fixed by the decision log.  Every number in it is measured
@@ -2496,16 +2497,18 @@ def _verdict_lines(account, live, shadow, signal_stats, extra,
         median = facts.get('tail_median')
         median_text = ('；中位數 %s 本身就是負的' % _pp(median)
                        if median is not None and median < 0 else '')
+        live_corr = ((extra.get('tail_t_correction') or {}).get('live_rule') or {})
         add('bad',
             '❌ 現行進場規則沒有統計優勢：把前瞻報酬分布修剪尾端（去掉前 1%% 事件）後，'
-            '%s 日前瞻超額 %s（對%s，t=%s）%s，正均值有 %s%% 由尾端貢獻。'
+            '%s 日前瞻超額 %s（對%s，樸素 t=%s）%s，正均值有 %s%% 由尾端貢獻。%s'
             % (facts.get('tail_horizon'),
                _pp(facts['tail_trimmed_mean']),
                facts.get('tail_benchmark') or '台股指數',
                ('%.2f' % float(facts['tail_t'])) if facts.get('tail_t') is not None
                else '—',
                median_text,
-               round((facts.get('tail_top1_share') or 0) * 100)))
+               round((facts.get('tail_top1_share') or 0) * 100),
+               _tail_correction_text(live_corr)))
     if facts.get('risk_combinations'):
         add('bad',
             '❌ 風險結構過不了門檻：進場規則 × 持有期 × 曝險 × 市場風險關閉共 %s 種組合，'
@@ -2578,9 +2581,16 @@ def _verdict_lines(account, live, shadow, signal_stats, extra,
                 '（是門檻被放寬的結果，不是風險變小）。'
                 % (_pct(account.get('max_drawdown')), _pct(tol1), _pct(tol2)))
     if shadow:
-        add('info',
-            '📈 回溯同一段母體：影子軌（MR 規則）淨報酬 %s／對等權市場 %s。'
-            % (_pct(shadow.get('net_return')), _pp(shadow.get('excess'))))
+        conc = shadow_conc or {}
+        caveat = ''
+        if conc.get('top3_share_pct') is not None:
+            caveat = ('（研究軌、樣本內挑出，不是前瞻證據：%s 筆平倉裡前 3 筆貢獻 %s 的'
+                      '實現損益）'
+                      % (_num(conc.get('closed_trades')),
+                         _pctval(conc.get('top3_share_pct'))))
+        add('warn',
+            '📈 回溯同一段母體：影子軌（MR 規則）淨報酬 %s／對等權市場 %s%s。'
+            % (_pct(shadow.get('net_return')), _pp(shadow.get('excess')), caveat))
     if live:
         add('bad' if (live.get('net_return') or 0) < 0 else 'ok',
             '🔻 前瞻 live 段 %s 個交易日（%s 起）：淨報酬 %s／對等權市場 %s／最大回撤 %s。'
@@ -2609,10 +2619,12 @@ def _verdict_lines(account, live, shadow, signal_stats, extra,
     if peak:
         years = study.get('by_year') or []
         negative = [y for y in years if (y.get('mean') or 0) < 0]
+        signal_corr = ((extra.get('tail_t_correction') or {}).get('event_study') or {})
         add('info',
-            '🟡 訊號本身有前瞻超額：%s 日平均 %s（勝率 %s、t=%s）。'
+            '🟡 訊號本身有前瞻超額：%s 日平均 %s（勝率 %s、樸素 t=%s）。%s'
             % (peak.get('days'), _pp(peak.get('mean')),
-               _pct(peak.get('hit'), 1), _num(peak.get('t'))))
+               _pct(peak.get('hit'), 1), _num(peak.get('t')),
+               _tail_correction_text(signal_corr)))
         add('warn',
             '⚠️ 那條訊號 regime 依賴：逐年有 %s 個負年，而且超額會隨持有期衰減。'
             % _num(len(negative)))
@@ -2730,7 +2742,66 @@ def _pctval(value, dash='—') -> str:
     return f'{float(value):+.2f}%'
 
 
-def _exdiv_face_row(extra) -> str:
+def _tail_correction_text(corr: dict) -> str:
+    """The corrected t that belongs to one of the page's two naive t values.
+
+    The page printed a NAIVE t: the 20-session forward windows overlap by 19
+    of 20 days, so treating them as independent observations understates the
+    standard error.  The corrected value is printed next to the naive one,
+    with the method's name and the population it was measured on - a reader
+    must never be able to take the naive number for the strength of the claim.
+
+    Every number comes from the artifact's `tail_t_correction` block; a block
+    that is not there prints 「未載入」 instead of a guess.
+    """
+    if not corr:
+        return '⚠️ 這個 t 的校正值未載入（母體與方法都沒有量到）。'
+    if corr.get('newey_west_t') is None:
+        return '⚠️ 這個 t 的校正值未載入。'
+    label = corr.get('population_label') or '母體未載入'
+    events = corr.get('events_trimmed')
+    if events is None:
+        events = corr.get('events')
+    dates = corr.get('dates')
+    if dates is None:
+        dates = corr.get('sessions')
+    return ('⚠️ 這個 t 是樸素值：%s 場的前瞻窗口彼此重疊 19/20 天，被當成獨立觀察；'
+            '同一母體校正後 Newey-West(lag 19) t=%s、非重疊子樣本 t=%s、日期叢聚 t=%s'
+            '（母體：%s，%s 筆、%s 個交易日）。'
+            % (_num(corr.get('horizon_sessions') or 20),
+               ('%.2f' % float(corr['newey_west_t'])),
+               ('%.2f' % float(corr['nonoverlap_t']))
+               if corr.get('nonoverlap_t') is not None else '—',
+               ('%.2f' % float(corr['cluster_robust_t']))
+               if corr.get('cluster_robust_t') is not None else '—',
+               html.escape(str(label)), _num(events), _num(dates)))
+
+
+def _exdiv_account_events(tickers, start, end):
+    """The account's own ex-dividend events inside its window (read-only).
+
+    It is only needed when the whole database carries events inside the window;
+    at the moment it carries none, so this query normally does not run.  A
+    failure returns None, and the page then says 未載入 instead of guessing.
+    """
+    if not tickers or not start or not end:
+        return None
+    try:
+        import db_client as db
+        marks = ','.join(['%s'] * len(tickers))
+        with db.get_cursor() as cur:
+            cur.execute("SELECT Ticker, Date FROM daily_data2_full "
+                        "WHERE is_ex_div = 1 AND Ticker IN (%s) "
+                        "AND Date BETWEEN %%s AND %%s" % marks,
+                        tuple(tickers) + (start, end))
+            rows = cur.fetchall()
+        return [{'ticker': str(r['Ticker']), 'date': str(r['Date'])} for r in rows]
+    except Exception as e:
+        print('the account ex-dividend query failed: %s' % e)
+        return None
+
+
+def _exdiv_face_row(extra, payload) -> str:
     """What the unadjusted price series does to the numbers.
 
     The account's returns are computed on RAW closes
@@ -2738,28 +2809,64 @@ def _exdiv_face_row(extra) -> str:
     ex-rights session the price steps down by the dividend or the split factor,
     so the series books a loss that never happened - and the rule set stops a
     position at -12%.  The exposure is measured here, not asserted.
+
+    The window is the ACCOUNT's own window, read from the payload, and the
+    count inside it is summed from the artifact's per-date table.  The old
+    artifact carried a hardcoded 2026-08-12..2026-11-30, so the row went
+    stale as soon as the account traded one more session.
     """
     ex = extra.get('exdiv') or {}
     if not ex:
         return ('<strong>除權息偏誤的量測未載入</strong>：帳戶的損益與回撤是用未還原權值的'
                 '收盤價計算的，這一點不能省略。')
     universe = ex.get('long_universe') or {}
-    account = ex.get('account_positions') or {}
-    window = ex.get('live_window') or []
+    table = extra.get('exdiv_event_table') or {}
+    counts = table.get('date_counts') or {}
+    metrics = payload.get('metrics') or {}
+    start = metrics.get('start_date')
+    end = metrics.get('end_date')
     lines = []
     lines.append('<strong>帳戶的損益與回撤同樣是用未還原權值的收盤價計算</strong>'
                  '（<code>db_client.RETURN_DEFINITION = '
                  'calendar_day_raw_price_return_v1</code>）：'
                  '除權息日的價格會跳一個還原因子，這個跳空被當成真實跌幅，'
                  '可能觸發 −12% 停損。')
-    if account:
-        lines.append('帳戶可交易窗口（%s～%s）：帳戶持有的 %s 檔、%s 筆成交裡，'
-                     '除權息事件是 <strong>%s 筆</strong> → '
-                     '<strong>帳戶這一段的數字沒有被這個偏誤影響</strong>。'
-                     % (html.escape(str(window[0] if len(window) > 0 else '')),
-                        html.escape(str(window[1] if len(window) > 1 else '')),
-                        _num(account.get('positions')), _num(account.get('trades')),
-                        _num(account.get('events'))))
+    if start and end and counts:
+        inside = sum(int(n) for d, n in counts.items() if start <= str(d) <= end)
+        held = {str(t.get('ticker')) for t in (payload.get('trades') or [])
+                if t.get('ticker')}
+        trades = len(payload.get('trades') or [])
+        own_events = None
+        if inside == 0:
+            own = ('帳戶持有的 %s 檔、%s 筆成交裡，除權息事件是 '
+                   '<strong>0 筆</strong>' % (_num(len(held)), _num(trades)))
+        else:
+            own_events = _exdiv_account_events(sorted(held), start, end)
+            if own_events is None:
+                own = ('這一段整個資料庫有 <strong>%s 筆</strong>除權息事件，'
+                       '帳戶自己的部分<strong>未載入</strong>' % _num(inside))
+            else:
+                own = ('這一段整個資料庫有 <strong>%s 筆</strong>除權息事件，'
+                       '帳戶持有的 %s 檔裡有 <strong>%s 筆</strong>'
+                       % (_num(inside), _num(len(held)), _num(len(own_events))))
+        lines.append('帳戶可交易窗口（%s～%s，%s 個交易日）：%s；同一段裡'
+                     '<strong>整個資料庫的除權息事件是 %s 筆</strong>'
+                     '（對照表量測於 %s；'
+                     '全庫共 %s 筆、集中在 %s 個日期，最後一筆 %s）。'
+                     % (html.escape(str(start)), html.escape(str(end)),
+                        _num(metrics.get('sessions')), own, _num(inside),
+                        html.escape(str(table.get('measured_at') or '未載入')),
+                        _num(table.get('events_total')),
+                        _num(table.get('dates_total')),
+                        html.escape(str(table.get('date_max') or '未載入'))))
+        clean = inside == 0 or (own_events is not None and not own_events)
+        if clean:
+            lines.append('<strong>→ 帳戶這一段的數字沒有被這個偏誤影響。</strong>')
+        else:
+            lines.append('→ 這個偏誤在這一段有可能影響帳戶數字，數字如上。')
+    else:
+        lines.append('<strong>除權息對照表未載入</strong>：這一列無法說明帳戶窗口內'
+                     '有沒有除權息事件（數字未載入）。')
     if universe:
         lines.append('研究母體（2020–2026 long-pick）：%s 個除權息事件、%s 檔；'
                      '其中 <strong>%s 筆</strong>的原始報酬落在 %s%% 停損線之外'
@@ -3045,14 +3152,47 @@ def _live_segment_row(payload) -> str:
                      % (_num(ls.get('positions_held')),
                         html.escape(str(ls.get('state') or ''))))
     dates = ls.get('position_entry_dates') or []
-    lines.append('帳戶現在的 %s 檔部位全部是 live 段之前進場的（進場日：%s）；'
-                 '現金 %s 買不起第 %s 檔（等權每檔 %s ＝ %s，差 %s）→ '
-                 '在有部位出場之前，帳戶不會再開新倉，這也是這一段沒有交易的原因。'
-                 % (_num(ls.get('positions_held')),
-                    html.escape('、'.join(dates)) if dates else '未載入',
-                    _money(ls.get('cash')), _num(ls.get('max_positions')),
-                    _pct(ls.get('weight')), _money(ls.get('slot_budget')),
-                    _money(ls.get('cash_shortfall'))))
+    held = ls.get('positions_held')
+    before_live = ls.get('positions_opened_before_live')
+    opened_in_live = None
+    if held is not None and before_live is not None:
+        opened_in_live = held - before_live
+    trades = ls.get('trades') or 0
+    parts = []
+    if trades:
+        # The account traded inside the segment: the positions it holds now
+        # are NOT all from before the segment, and the segment did not fail
+        # to trade - a paragraph that said it did would contradict the line
+        # above it in the same row.
+        parts.append('帳戶現在的 %s 檔部位裡，%s 檔是 live 段之前進場的'
+                     '（進場日：%s）、%s 檔是 live 段內進場的。'
+                     % (_num(held), _num(before_live),
+                        html.escape('、'.join(dates)) if dates else '未載入',
+                        _num(opened_in_live)))
+    else:
+        parts.append('帳戶現在的 %s 檔部位全部是 live 段之前進場的（進場日：%s）；'
+                     % (_num(held),
+                        html.escape('、'.join(dates)) if dates else '未載入'))
+    shortfall = ls.get('cash_shortfall')
+    if shortfall is None:
+        parts.append('現金 %s；等權每檔 %s ＝ %s（不足以再開一檔的金額未載入）。'
+                     % (_money(ls.get('cash')), _pct(ls.get('weight')),
+                        _money(ls.get('slot_budget'))))
+    elif shortfall > 0:
+        parts.append('現金 %s 不足以再開一檔（等權每檔 %s ＝ %s，差 %s）。'
+                     % (_money(ls.get('cash')), _pct(ls.get('weight')),
+                        _money(ls.get('slot_budget')), _money(shortfall)))
+    else:
+        parts.append('現金 %s，等權每檔 %s ＝ %s（差 %s）：現金足以再開一檔。'
+                     % (_money(ls.get('cash')), _pct(ls.get('weight')),
+                        _money(ls.get('slot_budget')), _money(shortfall)))
+    if not trades:
+        parts.append('→ 在有部位出場之前，帳戶不會再開新倉，'
+                     '這也是這一段沒有交易的原因。')
+    else:
+        parts.append('→ 部位數上限 %s 檔，現在持有 %s 檔。'
+                     % (_num(ls.get('max_positions')), _num(held)))
+    lines.append(''.join(parts))
     lines.append('可評估性：<strong>%s</strong>；還差 %s 個交易日才滿 %s 場'
                  '（滿 %s 場之前，這一段不能被當成前瞻證據）。'
                  % (html.escape(str(ls.get('state') or '')),
@@ -4324,7 +4464,7 @@ def render_html(payload: dict) -> str:
         + _price_data_row(payload.get('extra_stats') or {})
         + '</td></tr>'
         '<tr><th class="rowhead">19</th><td><strong>未還原權值的价格序列</strong>：'
-        + _exdiv_face_row(payload.get('extra_stats') or {})
+        + _exdiv_face_row(payload.get('extra_stats') or {}, payload)
         + '</td></tr>'
         '<tr><th class="rowhead">20</th><td><strong>雙價格紀律</strong>：'
         + _exdiv_discipline_row(payload.get('extra_stats') or {})
