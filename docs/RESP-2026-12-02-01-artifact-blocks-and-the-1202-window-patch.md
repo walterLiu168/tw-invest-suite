@@ -463,4 +463,26 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 
 **留下的工具與狀態**：`scripts/_debug/_verify_credential_only_diff.py`（獨立閘門，29 秒，exit 0/1；**規則來源改成直接 import 協調者的 `scripts/_debug/_credential_rules.py`**，掃描／改寫／閘門三者不會漂移；新增 check 0 列出舊樹的憑證位置；對壞改寫實測：305 處非憑證位置、24 個壞 json、40 個數字位移、PROBLEMS 307）與 `scripts/_debug/_realign_after_force_push.py`（force-push 後用 `reset --mixed` 對齊，不動工作樹）。協調者的規則自測在我這邊跑 **0 failure**（6 正案例＋7 負案例＋混合格＋JSON 仍可解析＋positions/redact 一致）。壞改寫的 tree-filter 與 `_repair_rotated_credential.py` 標成「已否決、不可使用」，保留作紀錄。
 
-**對今晚的影響：零**。v2 只動舊 commit 的憑證位置、**tip 的樹逐位不變** → tip 的認證雜湊、公開頁面、所有 JSON 全部不變。那 19 個帶佔位符的檔案也不在認證雜湊集合（`REPO_SOURCE_FILES`／`SOURCE_FILES` 都沒有 `src/_*.py`、`scripts/_debug/check_openalice_health.py`、`docs/*`）→ 21:10 窗口與 21:30 nightly 的輸入不受影響。唯一要處理的是 force-push 會換掉所有 SHA → 我的 doc commit 會變孤兒 → 我在 21:10 前用 `reset --mixed` 對齊，窗口 commit 就落在新基線上。
+**對今晚的影響：零**。v2 只動舊 commit 的憑證位置、**tip 的樹逐位不變** → tip 的認證雜湊、公開頁面、所有 JSON 全部不變。那 19 個帶佔位符的檔案也不在認證雜湊集合（`REPO_SOURCE_FILES`／`SOURCE_FILES` 都沒有 `src/_*.py`、`scripts/_debug/check_openalice_health.py`、`docs/*`）→ 21:10 窗口與 21:30 nightly 的輸入不受影響。**force-push 今晚不做**（三條理由已入 D087 (5)：安全收益接近零／今晚 nightly 正在搶修、不對齊 SHA／措辭要一起修）→ **不需要 `reset --mixed`**；`origin/main` 已是 `b336cffab`（協調者用內容守門腳本推上去），窗口 commit 就落在新基線上。
+
+### 9.9 歷史改寫 v2：已驗證可行，但今晚不做（2026-12-03 深夜驗證，2026-12-04 01:5x 落筆）
+
+**先把 §9.6 那句「歷史改寫已放棄（見 §9.8）」的措辭改準**：v2 不是「不可行」，而是**已驗證可行、但今晚不做**。兩件事分開算。
+
+| 量測（我的獨立驗證） | 結果 |
+|---|---|
+| v2 改寫本體 | `filter-branch` rc=0、353／353 commits |
+| tip 樹逐位是否改變 | **0 個路徑有差異** → tip 逐位不變 |
+| 有變更的 commit | **144 個** |
+| 變動路徑 | **3,707 個 (commit, path) 對** |
+| 每個變動路徑的內容 | **逐位等於規則模組的正規化遮蔽結果** `redact(old_text, value) == new_text` |
+| 對新內容再遮蔽一次 | **不改變任何字元** → 憑證沒有留在任何憑證位置 |
+| 被碰到的 .json | **0 個** → v1 那 24 個壞 JSON 的問題確定不存在 |
+
+**我做的比「tip 對 tip」更硬**：先用既有閘門跑 tip 對 tip（結果 `paths that differ: 0` → 那是**平凡通過**：tip 逐位未變，比較 1～4 根本沒東西可比），所以我另寫逐 commit 比對（`workspace/_verify_v2_percommit.py`）：對每一對（原 commit、改寫後 commit）取 `git diff --name-only`，然後要求每個變動路徑的新內容逐位等於同一份 `_credential_rules.py` 的正規化遮蔽結果、.json 仍可解析、數字逐位不變。**353／144／3,707／0 違規**。
+
+**口徑**：我報的 3,707 是「(commit, path) 對」，協調者先前報的 4,362 是「每個 commit 樹裡的憑證位置出現次數」→ 同一件事兩個單位，不是矛盾。144 個 commit 兩邊一致。
+
+**今晚不做，三條理由**：(a) 安全收益接近零 —— 被清掉的是一個 4 字元的舊 dev 密碼（早已失效、只在 localhost 用過），live 憑證從未以可用形式進過版控，而對 GitHub 上舊 commit 的清理本來就是 best-effort；(b) 今晚 nightly 正在搶修，換掉所有 SHA 會讓視窗 commit 變孤兒、並多一次對齊，風險不對稱；(c) §9.8 的措辭本來就要一起修。
+
+**產物待命**：clone `C:\Temp\purge_repo_v2`（原 tip `ab63777f5` → 改寫後 `0a0667860`）；要推的時候只需要我 `reset --mixed` 一次（協調者用 `--force-with-lease` 推）。force-push 之前我會先把 nightly 的視窗 commit 確認落在新基線上。
