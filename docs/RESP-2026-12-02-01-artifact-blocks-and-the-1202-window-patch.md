@@ -598,3 +598,37 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 **(a) 與收據解耦**：「每天排一支 5 分 K 補值」是**資料端改善**（讓研究資料真的新鮮），不是收據能綠的前提（它依賴 19:00 那班下載，且補值腳本自帶 `landed trading dates` 守門）。所以它排在 (b) 之後、與收據解耦。
 
 **今晚的護欄（不依賴 (b)）**：`tw-invest-suite-rearm-health-1205`（Interactive，12-05 00:45）等 nightly 結束後觸發 health-check → 讓 01:00 catch-up 的 postflight 看到 rc=0。
+
+### 9.13 把 health-check 的判定規則讀到底：00:45 護欄為什麼夠，以及收據真正的閘門在哪（2026-12-04 18:40～19:00）
+
+**先量事實**：17:55 那場 health-check 的 `failures` **只有一項**——`OpenAlice RSS Refresh Every 2h` → `FAILED (code=2)`。當時 `ai_5min_kbars`（最新 2026-12-03，差 1 天）**沒有**紅，1045 也沒有紅。所以前一輪我把紅點歸成「kbars 落後 ＋ 一次 1045」是不精確的：kbars 那時根本不是紅項。
+
+**規則逐條（有行號）**：
+
+| 位置 | 規則 | 對 12-05（週六）的後果 |
+|---|---|---|
+| `check_openalice_health.py:390` | `days_behind > max_days and is_weekday` → `BEHIND Nd` | 平日才生效 → 週六**不判** |
+| `:392` | `days_behind > max(max_days, 5)` → `STALE Nd` | 門檻 5 天，與平日無關 |
+| `:388` | `hours_behind > 6 and is_weekday` → `BEHIND Nh`（`stock_news`／`digest_source_raw`） | 週六**不判** |
+| `:442` | render 檔案只在「當日 22:25 已過且 owner 不在跑」時判 | 12-05 00:45 的 22:25 還沒到 → **整段跳過** |
+| `:277-278`、`:304-310` | `kind == "weekday"` 在週末 → `expected_today = False` → 不判有沒有跑、rc 幾號 | 12 支 weekday 任務在週六**一律不判** |
+| `:279-280`、`:287-290` | `kind == "every2h"` 在週末仍 `expected_today = True`，但 `scheduled_passed` 看「今天有沒有已過的時段」 | RSS 的第一個時段是 03:00，00:45 還沒到 → `scheduled_passed = False` → **不判** |
+
+→ **00:45 護欄在 12-05（週六）會拿到 rc=0**，而且它判的那個健康檢查在週六本身就比平日寬鬆。
+
+**這把 §9.12 說的「(a) 與收據解耦」從判斷升級成有行號的機制**：「每天排一支 5 分 K 補值」是資料端改善（研究資料真的新鮮），**不是收據能綠的前提**——即使 12-04 的 5 分 K 補不到，12-05 00:45 那場也不會因為它紅。
+
+**收據真正的閘門是「收據本身」與 nightly 的 `data_date`，不是 health-check**。反面的風險要講清楚：12-04 的 19:00 下載若失敗，`daily_data2_full` 停在 2026-12-03 → 12-04 當天差 1 天（門檻 1 天剛好蓋住）→ health-check 不紅；12-05 又是週六（`:390` 停用）→ 還是不紅。**health-check 會一路不吭聲地放過「整天的資料都沒落地」**，真正讓收據紅的是 21:30 那場 nightly 拿不到 `data_date` → 認證做不出來 → 01:00 catch-up 補不上 → 收據紅。這件事不該靠 health-check 守，改成靠收據守。
+
+**所以 12-04 這一輪的時間軸與預期**：
+
+1. 19:00 下載落地 2026-12-04 → 21:30 那場 nightly 才有 `data_date`。
+2. 21:30 `tw-invest-suite-daily-report`（動作＝runtime 的 `run_daily.ps1`）→ 認證 marker（data_date 2026-12-04）。
+3. 22:50 publish → **預期是紅的**：health-check 只有 23:00 一個觸發器，17:55 那場的 rc=1 還掛在最後一次結果上 → postflight 的 `tasks` 閘門讀到 rc≠0。**這是預期，不是回歸。**
+4. 23:00 health-check（平日規則）→ rc 決定於 RSS 那班有沒有 rc=0。
+5. **12-05 00:45 護欄重跑 health-check → rc=0** → 01:00 catch-up 的 postflight 讀到 rc=0 → 收據轉綠。
+6. 01:00 catch-up → 認證 ＋ 發布 → Groove 同步 → 兩站驗收。
+
+**護欄腳本自身的兩處前提（已核對）**：`_rearm_health_check_1205.ps1` 等的正是 `tw-invest-suite-daily-report`（21:30 那支，跑 nightly 的就是它）→ 等對了；它 `Start-ScheduledTask` 觸發的是已改成 Interactive 的 `tw-invest-suite-health-check` → 新行程讀登錄檔現值，不會吃到 S4U 的舊快照。
+
+**一個要記下的反面事實**：12-04 的 5 分 K 補值若沒在 12-05 00:45 前補完，**收據仍然是綠的**，但 `ai_5min_kbars` 會停在 2026-12-03 → 12-07（週一）那場 health-check 才會以 `BEHIND 2d` 紅掉（`:390` 平日生效）。所以補值這件事對「資料是真的」有時效，對「收據能綠」沒有 → 別把兩件事混為一談。
