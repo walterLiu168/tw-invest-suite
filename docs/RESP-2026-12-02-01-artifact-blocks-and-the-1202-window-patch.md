@@ -578,7 +578,11 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 
 **(A) 的實跑驗證（等這一段的 rc）**：用排程的同一組參數實跑 → **rc=0**、`query_errors: []`、`fetched=1096`、`raw_inserted=81`、`derived_inserted=16`、`duplicates=201`、`projection_skipped=0`、`errors=0`；兩個 interpreter 都 `py_compile` 過，差異只有我那一段。收據檔 `rss_ingestion_latest.json`（`checked_at` 2026-12-04T10:17:31Z）逐項一致，協調者另外獨立讀檔複驗通過。
 
-**一個先前沒寫進文件的事實：RSS 這條線不受憑證輪替影響**。`rss_to_db.py:42-44` 的 `connect()` 是從 `config/shared_config.json` 的 `database.mysql.password` 取明文密碼，**不經過環境變數** → 所以它跟 `db_client.py:34-57` 那條「先讀 `TW_DB_PASSWORD`、空值才回退 winreg」的路徑不同，也不會吃到排程登入快照的舊值。
+**更正（2026-12-04 18:35，我推翻自己）**：我原本在這裡寫「RSS 這條線不受憑證輪替影響」，理由是「`rss_to_db.py:42-44` 的 `connect()` 從 `config/shared_config.json` 的 `database.mysql.password` 取明文密碼、不經過環境變數」。**那是錯的。** 現算的 import 鏈：`rss_to_db.py:22` → `from config.env_config import load_shared_config` → `env_config.py:92-104` → `load_shared_config()` 回傳 `apply_env_overrides(config)` → `env_config.py:83-89` → `ENV_OVERRIDES["database.mysql.password"] = "AI_TELEGRAM_MYSQL_PASSWORD"` → `env_config.py:62-80` 的 `_read_runtime_env()`：**先讀 process env，讀不到才回退 `HKCU\Environment`**。我自己的量測：`config/shared_config.json` 的 `database.mysql.password` 長度 = **0**、`config/shared_config.local.json` 沒有這個鍵 → **密碼只存在於環境變數**。→ 所以 RSS 那條線**一直在輪替的爆炸半徑內**。
+
+**推翻自己的理由**：我當時只讀了 `connect()` 那一行，沒有追 `load_shared_config` 的來源；協調者指出的 import 鏈與我自己量到的長度（0）一致 → 以量測為準，改正文件。
+
+**順手量到的一個陷阱**：`env_config.py:62-80` 的 `_read_runtime_env()` 是 **process 優先** → 本 session 的 process env 裡 `AI_TELEGRAM_MYSQL_PASSWORD` 與 `TW_DB_PASSWORD` 都是**輪替前的舊值（44 字元，連線會被拒）**，登錄檔裡才是現值（28 字元，sha12 兩者相同 = `15ABE5663EFE`）。→ 任何從本 session 起的 AI-Telegram DB 呼叫都必須先把登錄檔值灌進 process env，否則會拿到舊值。（已因此把 5 分 K 補值等待器用登錄檔值重啟：`_backfill_5min.py` 與它起的 `download_5min_finmind.py` 都走 `load_shared_config` → `AI_TELEGRAM_MYSQL_PASSWORD`。）
 
 **17:00 那場 rc=2 是補丁落地之前**：補丁寫入 `rss_to_db.py` 的時間是 **18:12:44** → 17:00 那班跑的是舊程式（失敗查詢只 sleep 不重試）→ **19:00 那班是第一次跑在補丁上的排程**。所以今晚的預期不是「靠 (b) 才能綠」，而是「靠 (A) 讓生產者真的跑」。
 
@@ -626,9 +630,50 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 2. 21:30 `tw-invest-suite-daily-report`（動作＝runtime 的 `run_daily.ps1`）→ 認證 marker（data_date 2026-12-04）。
 3. 22:50 publish → **預期是紅的**：health-check 只有 23:00 一個觸發器，17:55 那場的 rc=1 還掛在最後一次結果上 → postflight 的 `tasks` 閘門讀到 rc≠0。**這是預期，不是回歸。**
 4. 23:00 health-check（平日規則）→ rc 決定於 RSS 那班有沒有 rc=0。
-5. **12-05 00:45 護欄重跑 health-check → rc=0** → 01:00 catch-up 的 postflight 讀到 rc=0 → 收據轉綠。
+5. **12-05 00:45 護欄重跑 health-check → rc=0** → 01:00 catch-up 的 postflight 讀到 rc=0 → 收據轉綠。（**這一步有前提，見 §9.14**：postflight 只認「marker 的完成日是今天」的那種日期；護欄改成讀 marker 決定要不要觸發。）
 6. 01:00 catch-up → 認證 ＋ 發布 → Groove 同步 → 兩站驗收。
 
 **護欄腳本自身的兩處前提（已核對）**：`_rearm_health_check_1205.ps1` 等的正是 `tw-invest-suite-daily-report`（21:30 那支，跑 nightly 的就是它）→ 等對了；它 `Start-ScheduledTask` 觸發的是已改成 Interactive 的 `tw-invest-suite-health-check` → 新行程讀登錄檔現值，不會吃到 S4U 的舊快照。
 
 **一個要記下的反面事實**：12-04 的 5 分 K 補值若沒在 12-05 00:45 前補完，**收據仍然是綠的**，但 `ai_5min_kbars` 會停在 2026-12-03 → 12-07（週一）那場 health-check 才會以 `BEHIND 2d` 紅掉（`:390` 平日生效）。所以補值這件事對「資料是真的」有時效，對「收據能綠」沒有 → 別把兩件事混為一談。
+
+### 9.14 收據的日期規則：`accepted_dates` 只認「marker 的完成日是今天」，護欄因此改成讀 marker（2026-12-04 18:30～19:00）
+
+**這是今晚最關鍵、而且先前沒被寫下來的一條規則。**
+
+`postflight_daily.py` 的 `tasks` 閘門怎麼算「某支排程算不算數」：
+
+| 位置 | 規則 |
+|---|---|
+| `postflight_daily.py:165-167` | `accepted_dates = {exec_date}`，只有在 `allow_current_date` 為真時才併入 `date.today()` |
+| `:354` | `exec_date = marker["execution_date"]`（marker 在就用它，沒有才用 `today - 1`） |
+| `:371-373` | `allow_current_date = (marker 和 marker["completed_at"][:10] == date.today())` → **marker 的完成日必須是「今天」** |
+| `:273`、`:179` | `ran_on_target = (last_run_time[:10] in accepted_dates)` |
+| `:185`、`:192-194` | `is_ok = (ran_on_target and rc == 0)`；只有 `market-screen`／`metadata-backfill` 有週末豁免 |
+| `:380` | `details` 濾掉 `tw-invest-suite-publish` 自己 → **publish 不查自己，沒有自我封鎖**（我一度懷疑有，量完才排除） |
+
+**兩個後果**：
+
+1. **只看最後一次執行**：`Get-ScheduledTaskInfo` 只回「最後一次」，所以 00:45 那場會**蓋掉** 23:00 那場。
+2. **跨午夜才會計數**：12-04 21:30 跑的 nightly 若在**午夜前**完成 → `marker.completed_at` 是 2026-12-04 → 到了 01:00（12-05），
+   `marker_completed_today` 為 **False** → `accepted_dates` 只有 `{2026-12-04}` → **12-05 00:45 那場 health-check 不在集合裡 → 閘門紅**。
+   反之 nightly 跨過午夜完成（`completed_at` = 12-05）→ `accepted_dates` = `{2026-12-04, 2026-12-05}` → 00:45 那場算數 ✅。
+
+**護欄因此改成條件式**（`_rearm_health_check_1205.ps1`，仍然只觸發 health-check、不動任何 hashed 檔）：
+
+- 讀 `scripts\_debug\last_completed.json` 的 `completed_at`。
+- **完成日 == 今天** → 觸發（今天那場會被計數）。
+- **完成日 != 今天**（nightly 在午夜前完成）→ **不觸發**：今天那場不會被計數，還會蓋掉真正被計數的 12-04 那一場 → 改為把「最後一次執行日期 ＋ rc」寫進日誌。
+- **沒有 marker**（nightly 還在跑或尚未認證）→ 觸發（最終的 marker 大概率是今天完成的，今天那場才是會被計數的那場）。
+
+**護欄的等待條件也對過**：`_rearm_health_check_1205.ps1` 等的是 `tw-invest-suite-daily-report`——那**就是**跑 nightly 的排程（動作＝runtime 的 `run_daily.ps1`，觸發 21:30）→ 等對了；等它不是 Running 是為了避免 health-check 對著「nightly 正在換掉的 marker」下判斷（`running_status()` 會去呼叫 `nightly_health.diagnose()`，回傳非 RUNNING 的字樣就會變紅項）。
+
+**順帶查清、且推翻了自己一個懷疑**：`tw-invest-suite-publish` 確實在 `get_tasks_info()` 的名單裡（`postflight_daily.py:86`），但 `:380` 把它濾掉了 →
+**publish 不會查自己**，不存在自我封鎖。同檔的 `check_publish_artifact()`（`:289`）**根本沒有被呼叫**，是死碼。
+
+**今晚 23:00 那場（平日）的固定紅項只剩兩個候選**：
+`OpenAlice Missing Data Center 1830` 12-03 那班 rc=1（→ 但 **12-04 18:30 那班 rc=0** → 確認是**單次回歸**，不是長期紅項）、
+以及 `OpenAlice RSS Refresh Every 2h` 的 rc=2（→ (A) 補丁的目標）。另外 `OpenAlice ExDividend 1335` 12-03 rc=1、12-04 rc=0 → 同樣是單次回歸。
+
+**還有一個時序事實**：12-03 那場 23:00 的 health-check 是**紅的**，紅項是 `ExDividend 1335`(rc=1)、`Missing Data Center 1830`(rc=1)、`tw-invest-suite-daily-report`(rc=1＝那晚 21:30 的 nightly 失敗)。
+所以「23:00 那場」在平日是**結構性地容易紅**；真正穩定的綠窗口是 **00:00–03:00**（那個區間裡「今天該跑」的時段一個都還沒到 → 一支任務都不判）。
