@@ -525,3 +525,44 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 - 副作用：Interactive = 機器必須有人登入，排程才會跑（publish／catchup 早就有同樣的限制）。
 
 **不宣稱**：12-04 的資料與 nightly 還沒跑；v2 歷史改寫沒做；AI-Telegram 常駐 owner 沒重啟；12-05 00:45 那場與 01:00 發布還沒發生。
+
+### 9.11 兩個耦合的結構性事實：我推翻自己兩處、生產者端修補、以及還沒決定的那一題（2026-12-04 18:00～18:40 落筆）
+
+**我推翻自己兩處（證據來自協調者 18:05／18:07 的實測）**
+
+| 我先前說的 | 作廢理由 |
+|---|---|
+| 「把 `800G` 從 RSS catalog 拿掉」 | 協調者直接打 Google News RSS：`800G` → **HTTP 200／76,990 bytes**；`800G Taiwan`／`1.6T`／`CPO`／`光通訊`／`NVIDIA` 全 200 → 昨晚那個 `query '800G' → HTTP 404` 是**暫時性**上游失敗。**移除它＝為了讓紅燈消失而刪掉一個正常的主題覆蓋**，這正是這三天一直在擋的動作，不做。 |
+| 「我手動跑 RSS 拿到 RuntimeError 而非 1045 → 我的 session 環境是舊的」 | 協調者用**錯的密碼**實測：Python310 → `RuntimeError: 'cryptography' package is required ...`、Python314 → `1045 Access denied` → **錯誤形狀取決於 interpreter 有沒有 `cryptography`，不是密碼對不對**。我的推論不成立；session 環境確實是舊的 44 字元，但那是另外量的（登錄檔 28 字元可連線／process 44 字元 1045），不是從這個錯誤推出來的。 |
+
+**結構性事實一：`rss_to_db.py` 的 rc=2 是降級訊號，不是失敗。**
+
+`rss_to_db.py:160`：`rc = 2 if (projection_skipped or query_errors) else 0`。而 health-check 的規則是「今天跑過且 rc≠0 = 失敗」（`check_openalice_health.py:306`）→ **每天 03:00（當天第一個 RSS 時段）之後 health-check 必紅** → postflight 的 `tasks` 閘門紅 → 發布收據只能紅。**收據能綠的窗口是每天 00:00～03:00。**
+
+**結構性事實二：`ai_5min_kbars` 不在認證表面上，卻被要求 1 天內更新。**
+
+- 協調者實測 C：整個 tw-invest-suite repo ＋ runtime 裡，除了 `check_openalice_health.py` 本身、幾份稽核 JSON 與文件，**沒有任何程式讀這張表**；它的真實消費者在 AI-Telegram 的 `5min_trade` 研究模組，不在認證面。
+- 5 個 5m 生產者排程全部 `Disabled`（最後實跑 8/18、9/17）。
+- `check_openalice_health.py` 把它放進核心表清單、門檻 1 天 → **永久紅，而且要求的是不可能**。
+- 補值腳本本身有守門：日期沒在 `daily_data2_full` 落地就拒絕抓（`DB_VERIFY reason=no_landed_trading_dates`），且 `--universe power` 在 power-trade 母體為空時回 `tickers=0` → **同日補值必須等那天的日線落地**（19:00 那班下載之後才抓得到）。
+
+**已做的生產者端修補（不動閘門、不動認證雜湊、不掉任何覆蓋）**
+
+`D:\CODEX\AI-Telegram\news-digest\app\rss_to_db.py`：失敗的查詢**重試一次**（原本只 sleep、不重試）→ 暫時性上游錯誤轉成成功 → rc 回 0；持續失敗仍走降級分支 → 語意正確。
+
+- 差異只有我那一段；Python310 與 Python314 都通過 `py_compile`。
+- 實跑驗證（排程的同一組參數 `--all-configured --lang zh-TW --max-items 15 --write-db`）：**rc=0**、`query_errors: []`、`fetched=1096`、`raw_inserted=81`、`derived_inserted=16`、`duplicates=201`、`projection_skipped=0`、`errors=0`。
+- 這個檔在 AI-Telegram 的 git 是乾淨的 → 沒踩到別人的未提交工作。`5min_trade/download_5min_finmind.py` 有未提交修改（2026-09-21 的舊改動）→ **只跑不改**。
+
+**已排的護欄**
+
+- 一次性排程 `tw-invest-suite-rearm-health-1205`（Interactive，12-05 00:45）：等 nightly 不在跑 → 觸發 `tw-invest-suite-health-check` → 讓 01:00 catch-up 的 postflight 看到 rc=0。
+- 12-04 的 5 分 K 補值：等 19:00 那班把 12-04 的日線落地後自動跑，母體取 12-03 那 282 檔。
+
+**還沒決定的那一題（已交給 Walter，我不自己動）**
+
+`ai_5min_kbars` 這一列怎麼收：(a) 每天排一支 5 分 K 補值（不改閘門）／(b) 改 `check_openalice_health.py` 宣告 out of scope ＋ 把 rc=2 記成 DEGRADED／(c) 兩個都做／(d) 先不動。
+
+(b) 的代價要寫清楚：它在 `SOURCE_FILES`（`pipeline_state.py:56`）→ **改內容＝改認證雜湊 → 必須 21:30 那場 nightly 之前落地，否則 12-03 的 marker 到那場重認證前失效（紅窗期）**；而且它性質上是契約／規則改動 → 需要 Walter 明講。
+
+**另立項（不今晚做）**：AI-Telegram 那側用 Python310 的短任務，憑證錯誤時給的是 `RuntimeError: 'cryptography' package is required` 而不是 1045 → 憑證故障會被誤讀成「缺套件」。正解是給 Python310 裝 `cryptography`（一次性的系統變更，需批准）。
