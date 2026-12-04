@@ -1,5 +1,5 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-05T01:00:31
+**Generated**: 2026-12-05T01:07:57
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-04
@@ -8,8 +8,8 @@
 **Nightly**: 8cc12e89597847f88c3a0a677627874d
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-04
-**Verified at**: 2026-12-05T01:00:09.647212
-**Published commit**: d0bef24122d1683901b6f0549b48f5196169a921
+**Verified at**: 2026-12-05T01:07:36.578672
+**Published commit**: 50092f546e6d10bcaa974de04610d43da344d52a
 
 ## Action items
 - 🟡 51 個股資料不完整，頁面已標示；fresh=1923 ／ rendered=1974
@@ -25,7 +25,7 @@
 | tw-invest-suite-company-refresh | Ready | 2026-12-04T23:25:25.0000000+08:00 | 0 |
 | tw-invest-suite-sync-legacy | Ready | 2026-12-04T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-04T23:55:55.0000000+08:00 | 0 |
-| tw-invest-suite-publish | Running | 2026-12-05T00:52:52.0000000+08:00 | 267009 |
+| tw-invest-suite-publish | Ready | 2026-12-05T00:52:52.0000000+08:00 | 0 |
 | tw-invest-suite-postflight | Ready | 2026-12-05T00:05:05.0000000+08:00 | 1 |
 
 ## Scope
