@@ -677,3 +677,47 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 
 **還有一個時序事實**：12-03 那場 23:00 的 health-check 是**紅的**，紅項是 `ExDividend 1335`(rc=1)、`Missing Data Center 1830`(rc=1)、`tw-invest-suite-daily-report`(rc=1＝那晚 21:30 的 nightly 失敗)。
 所以「23:00 那場」在平日是**結構性地容易紅**；真正穩定的綠窗口是 **00:00–03:00**（那個區間裡「今天該跑」的時段一個都還沒到 → 一支任務都不判）。
+
+### 9.15 19:00 那班是綠的；另外查出一個會天天咬人的排程競態：市場篩選 18:20（2026-12-04 19:00～19:30）
+
+**19:00 那班 RSS：rc=0（這是 (A) 第一次跑在排程上）**
+`OpenAlice RSS Refresh Every 2h` → `last=2026-12-04 19:00:00`、`rc=0`；收據 `rss_ingestion_latest.json`：
+`status=verified`、`exit_code=0`、`query_count=81`、**`query_errors=[]`**、`fetched=1098`、`raw_inserted=33`、`derived_inserted=4`、
+`duplicates=205`、`projection_skipped=0`、`projection_missing_urls=1`、`errors=0`。
+→ **(A) 在生產上成立**，不只是我 18:17 那次手動實跑；17:00 那場的 rc=2 確實是舊程式造成的。
+
+**12-04 的 5 分 K 補值：成功**
+`daily_data2_full` 一落地（19:01:04 偵測到）就啟動，19:05:07 收工：`inserted=13853`、`errors=0`、`calls=282`、
+`DB_VERIFY expected=282 complete=282 missing=0 first_missing=- missing_days=0` → `ai_5min_kbars` 新鮮到 **2026-12-04、282 檔全齊**。
+（12-04 的 OHLCV 落地時間由 `finmind_download_state` 的 `TaiwanStockPrice` 每檔 `created_at` 量得 = **19:00:28**。）
+
+**市場篩選 18:20 那班是非確定性的（新查到的結構性缺陷）**
+
+- 機制：`market_screen_runner.py:532-544` → `get_verified_data_date()`（`:156-171`）讀 `MAX(Date) FROM daily_data2_full`，
+  必須等於 `expected_data_date(today)`，否則 `exit 1`。
+- 實測（落地時間 = `TaiwanStockPrice` 每檔 `created_at`）：
+
+| 日期 | 當日 OHLCV 落地 | 18:20 那班 |
+|---|---|---|
+| 2026-11-30 | 18:01:17 | 成功 |
+| 2026-12-01 | 18:01:04 | 成功 |
+| 2026-12-02 | 18:01:16 | 成功 |
+| 2026-12-03 | **22:09:32** | **失敗** |
+| 2026-12-04 | **19:00:28** | **失敗**（log 原文：`[runner] ERROR: data_date 2026-12-03 != expected session 2026-12-04 (today=2026-12-04). exit 1.`） |
+
+  → **18:20 那班在跟「當日資料落地」賽跑**：資料 18:01 到就贏、19:00／22:09 到就輸。**為什麼 11-30～12-02 會在 18:01 落地、
+  12-03 卻是 22:09，我還沒查清楚 → 不臆測，只記錄已量到的事實。**
+- 為什麼這個 rc 會傷到收據：`tw-invest-suite-market-screen` 在 postflight 的 8 支守門名單裡（`postflight_daily.py:81-90`），
+  只有 `market-screen`／`metadata-backfill` 有週末豁免（`:69-72`），而 12-04 是週五 → **不豁免 → 那班一輸，`tasks` 閘門就紅 → 收據紅**。
+- **nightly 不會修這個 rc**：`run_daily.ps1:342-349` 只在自己的 stage 1 跑 `market_screen_runner.py`，**不會去觸發那支排程** →
+  task 級的 `LastTaskResult` 不會被更新。12-03 那晚 postflight 看到 market-screen 的 task 執行時間是 22:37，是**手動補跑**的。
+- 今晚的處置：19:02 重跑（當日資料已落地）→ 把 task 級 rc 拉回 0。**這是「讓生產者真的跑」，不是動閘門、不是改判定。**
+- 結構性修法**今晚不做**，因為兩條路都要另外決定：① 把那班往後挪（改排程；`Register-ScheduledTask` 的 S4U 原則被拒、只能用 Interactive，
+  代價是機器要有人登入排程才會跑）；② 讓那班在資料未落地時不要 `exit 1`（行為改動，等於放寬一個 preflight 失敗條件）。先記成待決項。
+
+**所以今晚兩種時序都被護欄覆蓋**：
+- nightly **跨過午夜**完成 → marker 的 `completed_at` = 12-05 → 護欄觸發（12-05 00:45 那場會被 `accepted_dates` 計數）→ 收據可綠。
+- nightly **午夜前**完成 → marker 的 `completed_at` = 12-04 → 護欄**跳過**（避免用 12-05 那場蓋掉真正被計數的 12-04 那場）→
+  收據就靠 12-04 23:00 那場 health-check 自己是綠的。而 23:00 那場現在**有可能真的是綠的**：RSS rc=0（19:00 那班量到）、
+  `Missing Data Center 1830` rc=0、`ExDividend 1335` rc=0、12-04 的日線（1,963 列）與 5 分 K（13,853 列／282 檔）都已新鮮。
+  剩下的不確定項只有 21:30 那場 nightly 自己的 rc 與 `AI-Telegram Daily Report 22-47` 的 rc。
