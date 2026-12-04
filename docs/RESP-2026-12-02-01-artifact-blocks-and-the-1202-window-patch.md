@@ -566,3 +566,35 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 (b) 的代價要寫清楚：它在 `SOURCE_FILES`（`pipeline_state.py:56`）→ **改內容＝改認證雜湊 → 必須 21:30 那場 nightly 之前落地，否則 12-03 的 marker 到那場重認證前失效（紅窗期）**；而且它性質上是契約／規則改動 → 需要 Walter 明講。
 
 **另立項（不今晚做）**：AI-Telegram 那側用 Python310 的短任務，憑證錯誤時給的是 `RuntimeError: 'cryptography' package is required` 而不是 1045 → 憑證故障會被誤讀成「缺套件」。正解是給 Python310 裝 `cryptography`（一次性的系統變更，需批准）。
+
+### 9.12 兩個耦合收斂成同一題，而 (b) 其實不需要新機制（2026-12-04 18:20～19:00 落筆）
+
+**收斂**：兩個耦合是同一題——**「不在被發布表面上的降級，要不要擋住發布收據？」**
+
+- RSS：頁面數字來自 FinMind 行情，不來自 RSS；一個 keyword 的暫時性 404 不影響頁面數字。
+- 5m：這張表沒有任何被認證的消費端（真實消費者在 AI-Telegram 的研究模組，不在認證面）。
+
+→ 正解都是：**它們仍然要看得見，但不該阻擋收據。**
+
+**(A) 的實跑驗證（等這一段的 rc）**：用排程的同一組參數實跑 → **rc=0**、`query_errors: []`、`fetched=1096`、`raw_inserted=81`、`derived_inserted=16`、`duplicates=201`、`projection_skipped=0`、`errors=0`；兩個 interpreter 都 `py_compile` 過，差異只有我那一段。收據檔 `rss_ingestion_latest.json`（`checked_at` 2026-12-04T10:17:31Z）逐項一致，協調者另外獨立讀檔複驗通過。
+
+**一個先前沒寫進文件的事實：RSS 這條線不受憑證輪替影響**。`rss_to_db.py:42-44` 的 `connect()` 是從 `config/shared_config.json` 的 `database.mysql.password` 取明文密碼，**不經過環境變數** → 所以它跟 `db_client.py:34-57` 那條「先讀 `TW_DB_PASSWORD`、空值才回退 winreg」的路徑不同，也不會吃到排程登入快照的舊值。
+
+**17:00 那場 rc=2 是補丁落地之前**：補丁寫入 `rss_to_db.py` 的時間是 **18:12:44** → 17:00 那班跑的是舊程式（失敗查詢只 sleep 不重試）→ **19:00 那班是第一次跑在補丁上的排程**。所以今晚的預期不是「靠 (b) 才能綠」，而是「靠 (A) 讓生產者真的跑」。
+
+**(b) 不需要新機制——已用程式碼與資料庫驗證**
+
+| 做法 | 驗證 |
+|---|---|
+| 5m 那列：把 `ai_5min_kbars` 從 `db_checks`（核心、門檻 1 天）移到 `domain_tables` | `check_openalice_health.py:396-406` 對 `domain_tables` 的每一列會查 `finmind_source_registry`；**實測該表沒有 `ai_5min_kbars` 的列**（10 列：9 列 `daily_data2_full` ＋ 1 列 `finmind_taiwan_margin_maintenance`）→ `classification='unregistered advisory'` → `status='ADVISORY (unregistered; freshness not certified)'` → 第 407 行 `if status != "OK" and not status.startswith('ADVISORY')` → **不進 failures，但日期與 days_behind 仍在輸出與日誌裡（看得見）** |
+| RSS 的 rc=2：生產者自稱 degraded → 記成 DEGRADED（警告）而非 FAILED | 比照同檔既有的 `KNOWN_DISABLED` 先例：新增 `DEGRADED_RC_OK = {"OpenAlice RSS Refresh Every 2h": 2}`；第 306-308 行改成 rc=2 → `DEGRADED (code=2)`；第 312 行的 failures 判斷加上 `not status.startswith("DEGRADED")` → **列仍在日誌與 JSON 裡，但不進 failures**。資料面的新鮮度仍由 `stock_news`／`digest_source_raw` 的 hours-behind 獨立管著（> 6h 才 FAIL），所以覆蓋沒有被拿掉 |
+
+**補丁已備好但未套用**：`_prepare_patch_b.py`（session workspace）——5 個錨點逐一唯一、副本 `py_compile` 通過、差異正好是上述三處。**它沒有套用到真檔**，因為 `check_openalice_health.py` 在 `SOURCE_FILES`（`pipeline_state.py:56`）→ 改內容＝改認證雜湊 → 屬契約改動 → 必須 Walter 明講。
+
+**今晚的決定：規則層動作量＝0**（協調者 19:0x 拍板，並已通知 Walter 18:15 那題今晚不必答）。理由鏈：(A) 已驗證 → 19:00 那班 RSS 用補丁後的程式 → 那一列從 19:00 起就過；5m 那列靠 19:00 日線落地 → 自動補 12-04 的 5 分 K → 表格真的新鮮 → 健康檢查那列自然過。**資料新鮮與收據能綠同時成立，而且是靠「讓生產者真的跑」，不是靠放寬門檻。**
+
+→ 所以 (b) 從「今晚 21:30 前的死線」變成「另立一案」：把那列移出去讓它自動變 ADVISORY（**不寫新程式**，比宣告 out of scope 更精確：該表仍在被觀察，只是不再阻擋收據），連同 rc=2 的降級語意要不要正式接進健康檢查，一起挑一場 nightly 之前的時段處理 → 由協調者整理成一個明確方案帶給 Walter。**今晚不動任何 hashed 檔。**
+
+**(a) 與收據解耦**：「每天排一支 5 分 K 補值」是**資料端改善**（讓研究資料真的新鮮），不是收據能綠的前提（它依賴 19:00 那班下載，且補值腳本自帶 `landed trading dates` 守門）。所以它排在 (b) 之後、與收據解耦。
+
+**今晚的護欄（不依賴 (b)）**：`tw-invest-suite-rearm-health-1205`（Interactive，12-05 00:45）等 nightly 結束後觸發 health-check → 讓 01:00 catch-up 的 postflight 看到 rc=0。
