@@ -486,3 +486,42 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
 **今晚不做，三條理由**：(a) 安全收益接近零 —— 被清掉的是一個 4 字元的舊 dev 密碼（早已失效、只在 localhost 用過），live 憑證從未以可用形式進過版控，而對 GitHub 上舊 commit 的清理本來就是 best-effort；(b) 今晚 nightly 正在搶修，換掉所有 SHA 會讓視窗 commit 變孤兒、並多一次對齊，風險不對稱；(c) §9.8 的措辭本來就要一起修。
 
 **產物待命**：clone `C:\Temp\purge_repo_v2`（原 tip `ab63777f5` → 改寫後 `0a0667860`）；要推的時候只需要我 `reset --mixed` 一次（協調者用 `--force-with-lease` 推）。force-push 之前我會先把 nightly 的視窗 commit 確認落在新基線上。
+
+### 9.10 12-04 的收斂：認證 → 發布 → 兩站驗收，與兩個結構性耦合（2026-12-04 02:00 與 18:30 兩次落筆）
+
+**12-03 已上線、兩站一致**（只列可查證的收據，細節不重述）：
+
+| 項目 | 值 |
+|---|---|
+| 認證 marker | `b2afa87ce5344f96af8746037b6a458c`／`data_date=2026-12-03`／`status=ok`／`ohlcv_rows=1963`／認證落地 00:41:57 |
+| 發布收據 | `status=verified`／`report_status=verified`／`postflight_exit=0`／`published_commit=eff9e6b1f…`／`status_commit=5cc89419…` |
+| postflight（after_publish） | `overall_pass=True`，六項全過，`warnings` 空 |
+| Groove 同步 | `status=verified`／`copied_paths=2061`／`verified_paths=111`／beacon 容忍 2 條 |
+| 兩站驗收 | `_accept_published_page.py` → `PROBLEMS none`、exit=0；剝掉 Cloudflare beacon 後兩站與本地認證檔逐位相同（`9147643c3caf85aa…`） |
+
+**我推翻自己：S4U 那個判斷是錯的，§9.6 的寫法才是對的。**
+
+我 12-04 凌晨的回報說「S4U 排程拿到輪替前的環境快照 → 1045 → 其他 S4U 排程也帶舊快照 → 建議另案處理」。**那句作廢**：§9.6 早就寫對了（排程任務從登錄檔建環境；已在跑的行程才繼承登入時快照）。實測站在 §9.6 這邊：
+
+- 輪替後啟動、又都讀 DB 的 6 支 S4U 任務（metadata-backfill 22:35／market-screen 22:37／finmind-download 23:00／company-refresh 23:25／sync-legacy 23:30／daily-report 23:31）**全部 rc=0**。
+- 一次性 Interactive 探測（12-04 17:53）：`TW_DB_PASSWORD` 形狀 28 字元（與登錄檔同一份）→ 連線 OK（`daily_data2_full max=2026-12-03`）→ health-check 輸出**無 1045**。
+- 整份 `check_openalice_health_debug.log` 裡唯一的 1045 出現在 12-04 01:29:44，而那一場的其他四個 DB 檢查都成功 → 不是整場的憑證失敗。
+
+**真正帶舊值的是「輪替前啟動且還活著的行程」**（我的 session、常駐 owner）→ 見 §9.6 的兩條正解。
+
+**兩個結構性耦合（今晚才看見，它們決定發布收據能不能綠）**
+
+| 耦合 | 事實 | 後果 |
+|---|---|---|
+| `ai_5min_kbars` | 5 分 K 的生產者排程自 8/18 起 Disabled；health-check 對這張表的門檻是 1 天 | 表格落後 → health-check 紅 → postflight 的 `tasks` 閘門紅 → **發布收據 `status=failed`**（12-03 靠手動補回 282 檔／13,655 列、`DB_VERIFY complete=282 missing=0` 才轉綠） |
+| `OpenAlice RSS Refresh Every 2h` | `rss_to_db.py:160`：`rc = 2 if (projection_skipped or query_errors) else 0` → **rc=2 是「有部分 keyword 查詢失敗」的降級訊號**（例：query `800G` → HTTP 404），不是失敗 | health-check 的規則是「今天跑過且 rc≠0 = 失敗」→ **每天 03:00（當天第一個 RSS 時段）之後 health-check 必紅** → 收據只能紅 |
+
+→ 收據能綠的窗口是**每天 00:00～03:00**（當天第一個 RSS 時段之前）。12-04 那一輪因此排：12-05 00:45 重跑 `tw-invest-suite-health-check`（rc=0）→ 01:00 catch-up 的 PUBLISH_ONLY → postflight 全綠 → 兩站同步。一次性排程 `tw-invest-suite-rearm-health-1205`（Interactive，12-05 00:45）。
+
+**health-check 排程已改成 Interactive，而且我改不回去。**
+
+- 原狀是 S4U；我 12-04 01:34 改成 Interactive（action／trigger／設定不變，XML 備份在 session workspace）。
+- 12-04 17:56 實測：用備份 XML 還原成 S4U → `Register-ScheduledTask` → **Access denied**（S4U 註冊需要提權）→ **要還原需要提權**。
+- 副作用：Interactive = 機器必須有人登入，排程才會跑（publish／catchup 早就有同樣的限制）。
+
+**不宣稱**：12-04 的資料與 nightly 還沒跑；v2 歷史改寫沒做；AI-Telegram 常駐 owner 沒重啟；12-05 00:45 那場與 01:00 發布還沒發生。
