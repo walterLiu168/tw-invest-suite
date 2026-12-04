@@ -721,3 +721,51 @@ $env:TW_DB_PASSWORD = [Environment]::GetEnvironmentVariable('TW_DB_PASSWORD','Us
   收據就靠 12-04 23:00 那場 health-check 自己是綠的。而 23:00 那場現在**有可能真的是綠的**：RSS rc=0（19:00 那班量到）、
   `Missing Data Center 1830` rc=0、`ExDividend 1335` rc=0、12-04 的日線（1,963 列）與 5 分 K（13,853 列／282 檔）都已新鮮。
   剩下的不確定項只有 21:30 那場 nightly 自己的 rc 與 `AI-Telegram Daily Report 22-47` 的 rc。
+
+### 9.16 一個 marker 檔決定了整條鏈：12-04 的 21:30 nightly 為什麼失敗，以及它的修補路徑（2026-12-04 23:00～23:30）
+
+**失敗是真的發生了，先講事實**：`tw-invest-suite-daily-report`（動作＝runtime 的 `run_daily.ps1`，就是跑 nightly 的那支）
+21:30:30 起跑，**22:27:08 失敗，rc=1**。`daily_status.json`：`state=failed`、`stage=complete`、`mode=full`、`updated=2026-12-04 22:27:08`。
+`daily_run_20261204.log` 的失敗點（原文）：
+
+```
+[22:27:06] [Stage 1] market_screen (timeout 240s)...
+[22:27:07]   [runner] ERROR: metadata-backfill success marker missing for 2026-12-04.
+[22:27:07]   [runner] expected: ...\scripts\_debug\metadata_target_2026-12-04_OK.marker
+[22:27:07]   [runner] refusing to run with stale metadata state. exit 1.
+[22:27:07] [Stage 1] FAILED (exit 1)
+[22:27:08]   reason: FATAL: required stage failed/missing
+```
+
+**前面每一個 stage 都成功**（這很重要，代表不是資料品質問題）：
+`valuation` exit 0（`Provider results {'yfinance': 1959, 'fallback': 0, 'error': 15}`、`Actual verified cache coverage 1959/1974; missing=15`）、
+`finmind_maint` exit 0（`UNIVERSE_VERIFY date=2026-12-04 tickers=1963 suspended=0 missing=0 coverage=100.00% added=0`、
+`DB_VERIFY phase=canonical range=2026-12-04..2026-12-04 expected=1963 complete=1963 missing=0 dataset_missing=price:0,inst:0,margin:0,daytrade:0,shareholding:0`）、
+`stock_features` exit 0。**唯一的失敗點是那個 marker 檔不存在。**
+
+**為什麼 marker 不存在**（這跟 §9.15 是同一個競態的兩層）：
+12-04 的日線 **19:00:28** 才落地，而 `tw-invest-suite-metadata-backfill` 的排程時段是 **06:10／18:10** → 18:10 那班跑在落地之前 →
+它處理的是 12-03，**沒有產生 `metadata_target_2026-12-04_OK.marker`**（實測：repo 的 `scripts\_debug\` 裡最新只到
+`metadata_target_2026-12-03_OK.marker`，建立於 2026-12-04 06:10:02）。21:30 的 nightly 進到 market_screen 時，
+runner 的 F4 前置檢查要的就是 12-04 的 marker → 沒有 → `exit 1` → `run_daily.ps1` 判「required stage failed → stop before rendering」→ 整場失敗。
+
+→ **排程的先後順序與資料的到達順序相反**：`metadata-backfill` 18:10、`market-screen` 18:20，**兩個都排在 19:00 的落地之前**。
+每天都是這樣 → 每天的 marker 都不會是當日的 → **每天 21:30 的 nightly 都會在同一個點失敗**。
+
+**12-03 那天為什麼成功**：因為我當晚手動補跑了 metadata-backfill（22:35:35）與 market-screen（22:37:37），nightly 23:31 才成功。
+**同一個坑，12-03 是靠人工補跑繞過的** → 這是會天天重演的結構性缺陷，不是偶發。
+
+**今晚的修補鏈（全部是「讓生產者真的跑」：沒有動任何閘門、沒有改任何 hashed 檔、沒有放寬任何判定）**：
+
+1. 23:00 重跑 `tw-invest-suite-metadata-backfill` → **rc=0** → `metadata_target_2026-12-04_OK.marker` 產生。
+2. 23:01 重跑 `tw-invest-suite-market-screen` → 把 task 級 rc 拉回 0（它也在 postflight 的 8 支守門名單裡，見 §9.15）。
+3. 重跑 `tw-invest-suite-daily-report`（nightly）→ 這次 market_screen 的前置會過 → 認證 `data_date=2026-12-04`。
+4. 認證一出現就立刻補跑 `tw-invest-suite-health-check` → rc=0 → 讓等待中的 publisher 讀到綠的 rc。
+5. **22:50 那場 publish 本來就卡在等待迴圈**：`publish_ghpages_daily.ps1:95-120` 的 `while ($true)` + `Start-Sleep 15`，
+   預算由 nightly 的時段與上限推得（log 原文：`nightly 12-03 23:31 + 240 limit + 15 margin -> 12-04 03:46`；publish 自己的 limit 是 PT5H）
+   → **第 3 步的認證一出現，它就會接手發布 12-04**，不必等我另外觸發。00:45 護欄與 01:00 catch-up 當後備。
+
+**結構性修法今晚不做（要另外決定）**：
+① 把 `metadata-backfill` 與 `market-screen` 的時段挪到 19:00 落地之後（改排程；`Register-ScheduledTask` 的 S4U 原則被拒、只能用 Interactive，
+代價是機器要有人登入排程才會跑）；② 讓 nightly 在 marker 缺失時**自己補跑 metadata-backfill**（屬行為改動，但它是「補上前置」而不是「放寬判定」）。
+兩條都要先講清楚代價再動。
