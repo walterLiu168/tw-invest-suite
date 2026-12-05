@@ -1,15 +1,15 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-06T00:05:14
+**Generated**: 2026-12-06T07:09:10
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-04
 **DB picks**: 24 active; run_id=145
 **OHLCV coverage**: 1963 rows ／ 1963 tickers
-**Nightly**: babb12f2cdc34f99952c0aac1aa39189
+**Nightly**: a059d66e1b28490e938a34ce1e4d3955
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-04
-**Verified at**: 2026-12-05T23:39:06.538351
-**Published commit**: ce8f45ee0e2a91299e14a73f9ad87583dcab3956
+**Verified at**: 2026-12-06T07:08:48.451549
+**Published commit**: df43eb0947ddbb30d2cc597644a4e7875b2d9956
 
 ## Action items
 - 🟡 51 個股資料不完整，頁面已標示；fresh=1923 ／ rendered=1974
@@ -20,12 +20,12 @@
 | tw-invest-suite-daily-report | Ready | 2026-12-05T21:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-market-screen | Ready | 2026-12-05T18:20:20.0000000+08:00 | 0 |
 | tw-invest-suite-yfinance | Ready | 2026-12-05T22:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-health-check | Ready | 2026-12-05T23:00:00.0000000+08:00 | 0 |
+| tw-invest-suite-health-check | Ready | 2026-12-06T01:41:41.0000000+08:00 | 0 |
 | tw-invest-suite-company-refresh | Ready | 2026-12-05T23:25:25.0000000+08:00 | 0 |
 | tw-invest-suite-sync-legacy | Ready | 2026-12-05T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-05T23:55:55.0000000+08:00 | 0 |
 | tw-invest-suite-publish | Ready | 2026-12-05T22:50:50.0000000+08:00 | 0 |
-| tw-invest-suite-postflight | Running | 2026-12-06T00:05:05.0000000+08:00 | 267009 |
+| tw-invest-suite-postflight | Ready | 2026-12-06T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
 - Nightly: analyze pages、watchlist、patterns；日期與 SHA 均由完成標記驗證。
