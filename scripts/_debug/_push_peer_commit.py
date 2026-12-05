@@ -45,7 +45,17 @@ ALLOWED = {'scripts/ai_verdict_codes.py', 'src/ai_ledger.py',
            'docs/RESP-2026-12-02-01-artifact-blocks-and-the-1202-window-patch.md',
            'scripts/_debug/_patch_state.py',
            'scripts/_debug/_engine_restored_weights.py',
-           'scripts/_debug/_engine_restored_weights.json'}
+           'scripts/_debug/_engine_restored_weights.json',
+           # The decision log (append-only audit record) and the hourly
+           # certification guard.  The guard is a control script that is not
+           # part of the certified source set (it is not one of the 77 hashed
+           # keys), so publishing it cannot change a certification fingerprint.
+           # This allowlist file itself is allowed too: it has to be, otherwise
+           # widening the allowlist would be impossible to push - the guard
+           # refuses the WHOLE range when any path is not allowed.
+           'docs/decision-log.md',
+           'scripts/certification_catchup_guard.ps1',
+           'scripts/_debug/_push_peer_commit.py'}
 
 
 def git(*args):

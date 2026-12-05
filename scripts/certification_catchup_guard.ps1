@@ -133,6 +133,40 @@ if (Test-Path $markerPath) {
             # hourly catch-up fires.  Complete only the mutable DB metadata and
             # delivery tail; rebuilding the nightly would create a new marker and
             # invalidate the already certified artifacts.
+            # Do not start a second publisher while one is already running.  The
+            # publisher chain is publish_verified_sites.ps1 -> (child)
+            # publish_ghpages_daily.ps1 -> publish_ghpages.py, so while a publish
+            # is in flight two powershell.exe processes exist and each carries one
+            # of those two .ps1 names in its command line; the python child only
+            # carries .py names.  Matching the two .ps1 names is therefore what
+            # makes the parent visible.  This guard's own command line names
+            # certification_catchup_guard.ps1 and never matches either of them.
+            # Measured edge: this filter may only be used inside this file with
+            # -like matching.  If it were moved into an inline command, the
+            # querying process would match itself (its own command line carries
+            # the two style strings).  The scheduled action runs this file with
+            # -File, so the guard's own command line carries no such name.
+            # The check must stay before Start-Process below, otherwise it would
+            # only ever see its own child.
+            # This check is best-effort: it relies on the publisher's command
+            # line being readable.  A publisher started as SYSTEM / in Session 0
+            # would be invisible here, and the guard would fail open and publish
+            # anyway.  The airtight version is the publisher-side mutual
+            # exclusion, which does not depend on process introspection.
+            $publisherRunning = $false
+            try {
+                $publisherProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop |
+                    Where-Object { $_.CommandLine -like '*publish_verified_sites.ps1*' -or
+                                  $_.CommandLine -like '*publish_ghpages_daily.ps1*' })
+                if ($publisherProcesses.Count -gt 0) { $publisherRunning = $true }
+            } catch {
+                $publisherRunning = $false
+                Log "publisher check unavailable; failing open ($($_.Exception.Message))"
+            }
+            if ($publisherRunning) {
+                Log 'publisher already running; skipping this catch-up instead of publishing twice'
+                exit 10
+            }
             Log "PUBLISH_ONLY data_date=$($marker.data_date) nightly_id=$($marker.nightly_id)"
             & C:\Python314\python.exe -X utf8 (Join-Path $runtime 'company_refresh.py') 2>&1 |
                 Tee-Object -FilePath (Join-Path $debug 'certification_company_refresh_latest.log')
