@@ -769,3 +769,299 @@ runner 的 F4 前置檢查要的就是 12-04 的 marker → 沒有 → `exit 1` 
 ① 把 `metadata-backfill` 與 `market-screen` 的時段挪到 19:00 落地之後（改排程；`Register-ScheduledTask` 的 S4U 原則被拒、只能用 Interactive，
 代價是機器要有人登入排程才會跑）；② 讓 nightly 在 marker 缺失時**自己補跑 metadata-backfill**（屬行為改動，但它是「補上前置」而不是「放寬判定」）。
 兩條都要先講清楚代價再動。
+
+## §9.17 12-04 那一輪收成一張綠收據（21:30／23:18／22:50 三個失敗點 → 00:51 認證 → 01:03 兩站驗收綠）
+
+**時間**：2026-12-05 00:00 → 01:05（+08:00，週六）
+**nightly_id**：`8cc12e89597847f88c3a0a677627874d`
+**結果**：**認證通過（exit 0）、發布收據 verified（postflight_exit=0）、兩站驗收 PROBLEMS none。**
+**今晚沒有動任何 hashed 檔、沒有改任何閘門、沒有放寬任何判定、沒有 push main。**
+
+### §9.17.1 今晚實際做的事（全部是「讓生產者真的跑」）
+
+1. **23:00 補跑 `tw-invest-suite-metadata-backfill`** → rc=0 → `metadata_target_2026-12-04_OK.marker` 產生（`finished_at=2026-12-04T23:00:42`）。
+2. **23:01 補跑 `tw-invest-suite-market-screen`** → 23:01:22→23:18:02（16.7 分）→ rc=0 → **建立 `run_id=145`（24 picks／24 active）**。
+3. **23:46:46 重跑 `tw-invest-suite-daily-report`（nightly）** → 00:51:14 認證。
+4. **認證一出就補跑 `tw-invest-suite-health-check`** → 00:51:51 rc=0（**晚於 marker 的 `completed_at=00:51:14` → 世代條件成立**）。
+5. **00:52:52 觸發 `tw-invest-suite-publish`** → 01:03:09 收工 rc=0 → 收據 `status=verified`／`report_status=verified`／`postflight_exit=0` → Groove 同步 verified → Telegram chip 推送 sent。
+
+### §9.17.2 三個失敗點與它們的實測根因
+
+| 失敗點 | 症狀 | 實測根因 |
+|---|---|---|
+| 21:30 那場 nightly | `stage1_market_screen` **0.40 秒 exit 1** → 「required input preparation failed」 | 缺 `metadata_target_2026-12-04_OK.marker`（`market_screen_runner.py` 的 F4 前置檢查）。18:10 的 backfill 跑在資料落地之前，target 是 12-03。 |
+| 23:18 那場 nightly | `stage1_stock_features` **dur=900.3s／to=900／exit=−1** → 無認證 | 與 23:30 的 `sync-legacy` 排程重疊，對**自己正在讀寫的輸入表**做 DELETE+INSERT。 |
+| 22:50 那場 publisher | 23:30:14 退場 rc=1，**沒有新的 publish log** | `publish_ghpages_daily.ps1:125` 的 `pipeline_state.py verify` 對 12-03 的 marker 失敗 → **死在 push 之前**。`:95-102` 的等待迴圈只認「publisher 啟動的那一刻 nightly 已經在跑」；22:50:50 那時 21:30 那場 nightly 已結束 → 迴圈第一次判斷就 break。 |
+
+### §9.17.3 這場 nightly 的 stage 帳（與 12-03 成功那場逐項對照）
+
+| stage | 12-04（8cc12e89） | to | 12-03（b2afa87c） |
+|---|---|---|---|
+| stage1_valuation | 3.2 s | 3300 | 2.5 s |
+| stage1_finmind_maint | 661.3 s | 1440 | 643.1 s |
+| **stage1_stock_features** | **783.8 s（exit 0）** | **900** | 802.8 s |
+| stage1_market_screen | **0.4 s（no-op，見 §9.17.6）** | 240 | 151.8 s |
+| stage1_finalize_inputs | 57.5 s | 120 | 55.2 s |
+| stage2_render | 1567.4 s | 3300 | 1650.7 s |
+| stage3_patterns | 485.1 s | 1200 | 516.3 s |
+| stage4_patterns_html | 0.2 s | 600 | 0.2 s |
+| stage5_margin_scan | 42.4 s | 600 | 52.4 s |
+| stage6_watchlist | 186.1 s | 1200 | 215.9 s |
+| stage7_all_reports | 32.5 s | 1200 | 31.5 s |
+| **合計** | **3819.9 s ＝ 63.7 分** | | 4122.3 s ＝ 68.7 分 |
+
+**認證 marker**：`data_date=2026-12-04`、`execution_date=2026-12-04`、`status=ok`、`marker_version=D056-3`、`ohlcv_rows=1963`／`ohlcv_tickers=1963`、`artifacts=2060`、`source_hashes=77`、`completed_at=2026-12-05T00:51:14.347007`；`complete_8cc12e89….exit=0`。
+
+### §9.17.4 收據（postflight `phase=after_publish`，ts `2026-12-05T01:00:12.772326`）
+
+- **`overall_pass=True`**、`tasks.pass=True`、`checks.completion/market_screen/company_null/industry_count/publication` 全部 `pass=True`。
+- 守門 7 支（publish 依規則排除）全部 `ran_on_target=True` 且 `rc=0`：
+  `daily-report`(12-04 23:46:46)／`yfinance`(12-04 22:30:30)／`health-check`(**12-05 00:51:51**)／`sync-legacy`(12-04 23:30:30)／`company-refresh`(12-04 23:25:25)／`metadata-backfill`(12-04 23:00:00)／`market-screen`(12-04 23:01:01)。
+- `publication_result.json`：`status=verified`、`report_status=verified`、**`postflight_exit=0`**、`nightly_id=8cc12e89…`、`data_date=2026-12-04`、`run_id=145`、
+  `published_commit=d0bef24122d1683901b6f0549b48f5196169a921`、`status_commit=3793ce4af51c677f11ff5fe96ae81fa5b2d9361a`、`analytical_verified=true`、
+  `verified_at=2026-12-05T01:00:09.647212`、`reports_verified_at=2026-12-05T01:02:38.020183`。
+- `groove_publication_result.json`：`status=verified`、`copied_paths=2063`、`nightly_id=8cc12e89…`。
+- `chip_telegram_result.json`：`status=sent`、`message_id=4909`、`message_sha256=ab8bb0a8…`。
+- 01:00 的 hourly catch-up 實測回 `{"status": "ALREADY_CERTIFIED", "nightly_id": "8cc12e89…"}` → **沒有重跑 nightly、沒有覆蓋這一版認證**。
+
+### §9.17.5 兩站驗收（`_accept_published_page.py`，exit 0、PROBLEMS none）
+
+- 本機發布檔 `public/ai-ledger.html`：**122,055 bytes、sha256 `e1d84677ecd4172c`**；payload `date=2026-12-04`、`nightly_id=8cc12e89…`。
+- `https://walterLiu168.github.io/tw-invest-suite/ai-ledger.html` → HTTP 200、122,055 bytes、**sha `e1d84677ecd4172c`**、`content_match=True`。
+- `https://groovelab.dev/ai-ledger.html` → HTTP 200、122,422 bytes（Cloudflare 注入 367 bytes）、扣掉 beacon 後 **sha `e1d84677ecd4172c`**、`content_match=True`。
+- → **兩站位元組逐位相同，且與本機發布檔相同。**
+- 最終判定 16 行、揭露表 23 列、`assert_no_broken_numbers` 19 個樣式、`check_page_numbers` 347 個欄位，**皆無破版**；認證 marker 與頁面是同一夜（`8cc12e895978`）。
+- **驗收印的 chain state 是 `UNKNOWN` 的原因**：`chain_state()` 會去跑 `daily_certification_catchup.py --check-only`，而我那次執行沒帶 `TW_DB_PASSWORD` → 該子行程連線失敗、stdout 為空 → 回 `UNKNOWN`。帶上正確 env 重跑得到 **`ALREADY_CERTIFIED`**（= CERTIFIED）。**`UNKNOWN` 只讓「是否在重建中」這個標籤取不到，並沒有讓任何檢查被放寬**（`rebuilding=False` → 收據、頁面、兩站比對全部照常執行並通過）。
+
+### §9.17.6 誠實說明：這一版的 24 檔篩選**不是** nightly 自己算出來的
+
+- `stage1_market_screen` 這個 stage **只跑了 0.4 秒**，日誌原文：
+  `[runner] 2026-12-05 is weekend. skip (NOT full TWSE holiday calendar — known limitation)`。
+- 原因：`run_daily.ps1:347` 的 `$catchUpTarget = $run.execution_date -ne (Get-Date -Format 'yyyy-MM-dd')` **是在「組 stage 清單時」算的**（23:46:22，那時還是星期五 → 相等 → **沒有加 `--force`**）；
+  而 stage 實際在 **00:10:34** 才執行 → runner 的 `date.today()` 已是 **星期六** → `market_screen_runner.py:510` 的週末守衛 → `return 0`。
+- → **它回傳 exit 0，所以 `run_daily.ps1:400-403` 的「必要輸入失敗就停」不會觸發 → 整條鏈照樣往下走並認證。**
+- **這一版的篩選結果實際來自 23:01:22→23:18:02 那場獨立的 market-screen 排程**（`run_id=145`、`run_at=2026-12-04 23:18:02`）；`finalize_inputs` 輸出裡的 `run_id=145` 是**讀到同一列**，不是它自己產生的。
+- **回報裡不可寫成「nightly 重新篩選」。**
+- 這個守衛有一個更精確的修法（只加一個 token、零回歸）：`market_screen_runner.py:510` 改成
+  `if not args.force and not args.refresh_existing and not is_trading_day(today):`
+  → 獨立的 market-screen 排程（不帶 `--refresh-existing`）**行為完全不變**；nightly 的 stage（帶 `--refresh-existing`）**不再 no-op、真的算**，而且 `:553` 的 metadata marker 檢查**完全不必繞過**。
+
+### §9.17.7 這一輪新量出來、但**還沒有修**的五件事
+
+1. **900 秒上限的真實餘裕**：`stock_features` 乾淨實測 **752.58–815.82 s**（今晚 783.8 s 是第三次獨立確認）。900 s 對乾淨值的餘裕只有 **10.3%～19.6%**；而已觀測的**競爭值 985 s** 與 11-26／11-27 兩次被砍（903.65／904.37 s）都在 900 s 以上。
+   → **cap 1800 s 的理由不是「寬鬆一點」，是「上限必須大於已觀測最大值 1.6 倍以上」（985/1800＝54.7%）。今晚通過不能當成「900 s 夠用」的證據。**
+2. **cap 1800 不是一行改動**：`run_daily.ps1` 的 stage 總預算現值 **14100 s ＝ 235.00 分**，而 `:390` 的護欄是 `if ($stageBudgetSec -gt 235*60) { throw }` → **餘裕 0 秒**。把 `:341` 的 `To=15*60` 改成 `30*60` → 總額 15000 s → **nightly 會在啟動時就 throw**（比現在更硬）；而且 `tw-invest-suite-daily-report` 的 `ExecutionTimeLimit=PT4H`（14400 s）也撐不住 15000 s → **必須同時抬 `:390` 的門檻與排程的 4 小時上限，而後者只能用提權重建 S4U**。
+   （四種模式的預算都算過：full 14100／`-SkipFinmind` 11820／週末 8520／`-Mode render` 10620 → **抬門檻不會讓其他模式變 throw**。）
+3. **market_screen stage 跨午夜靜默 no-op**（§9.17.6）→ 第一批要加 `:510` 的 token；**且 (ii)（落地後自己補 marker）是跨午夜路徑的先決條件**（沒有 force 就必須有 marker）。
+4. **C'（守門改讀產物）必須做，而且要寫對形狀**：`postflight_daily.py:186` 的週末豁免用的是 **`operational_date`（資料日 12-04，週五）** → **週六凌晨跑的 postflight，market-screen／metadata-backfill 並不豁免** → 它們的 rc 仍然決定紅綠。
+   → 今晚它們的 rc=0 **是靠 23:00／23:01 那兩次人工觸發撐住的** → **沒有那兩次人工觸發，今晚的收據會是紅的**（即使篩選內容完全正確）。
+   → C' 的三條件（**不依賴任何一支排程的最後一次 rc**）：① 該 data_date 的列存在；② picks 24/24/24 active；③ **`run_at` ≥ metadata marker 的 `finished_at`**（`market_screen_runs` 有 `run_at` 欄位；今晚 23:18:02 ≥ 23:00:42 ✓）。③ 是**防禦性冗余**：正常情況由 `:553` 保證「沒有 marker 就寫不出這一列」，價值在守衛／force 被改動後那個不變式不再自動成立時仍守住資料完整性。
+5. **publisher 帶「自己那一場」的 health-check**（(iii)）：今晚是「認證 → 護欄觸發 health-check → publisher」三段接力才走通的；缺任何一段，今晚就收不到綠收據。
+
+### §9.17.8 dashboard 剩下兩條 🟡 的來源（都不是 production 壞掉）
+
+- **「51 個股資料不完整，頁面已標示；fresh=1923 ／ rendered=1974」** → 來自 marker 的 `render_data_issues`，屬既有現象（12-03 是 48／1925／1973），頁面已逐檔標示。
+- **「tw-invest-suite-postflight: rc=1」** → 那是**排程**那支 `tw-invest-suite-postflight` 在 **00:05:05** 的執行結果，而 nightly 那時還在跑（00:51:14 才認證）→ 它結構上落在 nightly 的窗口內 → 必然紅。
+  → **這支排程不是 8 支守門之一**，不影響收據；但它的 rc 會以 🟡 的形式留在 dashboard 上（`build_dashboard.py:91` 的非 daily-report／market-screen 故障降級成 WARNING）→ **列入另立項：把它的時段挪到 nightly 收工之後（例如 01:30），或讓它在 nightly 在跑時跳過。**
+- 順帶：**12-03 那份 dashboard 是 🔴 CRITICAL、12-04 這份是 🟡 WARNING** → 這一輪在 dashboard 這個面向是**變好**的。
+
+### §9.17.9 還沒修、且要 Walter 明講的（今晚一律沒動）
+
+**第一批（動 hashed 檔，需要明講 ＋ 一個認證窗口）**
+① (i) 等當日資料落地　② (ii) 落地後自己補 marker　③ C'（postflight 改讀產物，含 `run_at ≥ marker.finished_at`）　④ (iii) publisher 帶自己那一場的 health-check　⑤ `market_screen_runner.py:510` 加 `--refresh-existing` token　⑥ stock_features／sync_legacy 收成唯一負責者
+
+**必須與第二批同案交付（否則做不了）**
+⑦ cap 900→1800：需要 `run_daily.ps1:341` ＋ `:388-390` ＋ `tw-invest-suite-daily-report` 的 `ExecutionTimeLimit`（PT4H→PT4H15M）→ **第三項只有提權重建 S4U 能做** → 沒有提權就做不了 cap 這項
+
+**第二批（需提權重建 S4U）**
+⑧ `market-screen`／`metadata-backfill`／`yfinance` 的觸發時刻（挪到落地之後）　⑨ `market-screen` 的 `PT30M`（獨立排程實測 16.7 分鐘／1002 s）
+
+**另立項（不擋發布）**
+⑩ `tw-invest-suite-postflight` 的 00:05 時段　⑪ Python310 裝 `cryptography`　⑫ AI-Telegram 常駐 owner 的環境不隨輪替更新　⑬ 睡眠喚醒證明（需 elevated arm ＋ Walter 一句話）
+
+## §9.18 12-04 的最終收據（含更正）＋ 護欄第二場 publisher 的觸發機制 ＋ AI-Telegram 側停擺（2026-12-05 01:00～01:40 落筆）
+
+### §9.18.1 12-04 的最終收據（**更正我先前回報裡的 `published_commit`**）
+
+**先更正一件事**：我先前回報的 `published_commit` 是 **第一場** 的 `d0bef241…`；**收據檔在 01:09:31 已被第二場覆寫**成 `50092f546e6d10bcaa974de04610d43da344d52a`／`status_commit=1fb23ab37407a27cbdaa7f1b4b8d0146d7c87659`。**但「兩次 push 的內容是同一份」這句是錯的**（2026-12-05 01:30 更正，見 §9.19）：實測 `git diff --stat d0bef241 50092f546`＝**3 檔／2093 insertions／26 deletions** → 第一場的 commit 1 推的是**上一輪的 dashboard**（`data_date=2026-12-03`、`Nightly: UNVERIFIED`）＋**只有 84 行的 `daily_summary_2026-12-04.md`**；第二場的 commit 1 推的是已重新產生過的正確內容（daily_summary **2153 行**、dashboard 對應 `8cc12e89…`／`data_date=2026-12-04`）。**被推翻的只有「內容同一份」這個描述，不是驗收結果**：我的兩站驗收跑在**第二場之後**（＝線上最終狀態）→ 兩站與本機仍**逐位相同**（sha16 `e1d84677ecd4172c`、PROBLEMS none、chain state=CERTIFIED）。
+
+| 項目 | 最終值（實測現讀） |
+|---|---|
+| marker | `last_completed.json` → nightly_id `8cc12e89597847f88c3a0a677627874d`／data_date 2026-12-04／status=ok／marker_version=D056-3／completed_at **2026-12-05T00:51:14.347007**／artifacts=2060／source_hashes=77／ohlcv_rows=1963／ohlcv_tickers=1963 |
+| 認證 | `complete_8cc12e89….exit` ＝ **0** |
+| 收據 | `publication_result.json`（mtime 01:09:31）＝ status=**verified**／report_status=**verified**／postflight_exit=**0**／analytical_verified=true／run_id=145／**published_commit=`50092f546…`**／**status_commit=`1fb23ab37…`**／verified_at 01:07:36／reports_verified_at 01:09:31 |
+| postflight | `postflight_latest.json`（01:07:49）＝ **overall_pass=True**、6 項 check 全 pass、**7 支守門全 ran_on_target 且 rc=0**、failing gates none |
+| Groove 同步 | `groove_publication_result.json`（01:09:49）＝ status=**verified**／copied_paths=**2063** |
+| Telegram 籌碼摘要 | `chip_telegram_result.json`（01:09:51）＝ status=**sent**／message_id=**4909**／message_sha256 `ab8bb0a8…` |
+| 兩站驗收 | 本機發布檔 **122,055 bytes／sha16 `e1d84677ecd4172c`**；專案頁 HTTP 200／122,055／同 sha；groovelab.dev HTTP 200／122,422（Cloudflare 注入 367 bytes，扣掉後 122,055）／同 sha → **兩站與本機三者位元組逐位相同**、驗收 exit=0、**PROBLEMS none** |
+| chain state | **CERTIFIED**（帶登錄檔 env 實測） |
+
+**注意**：以上 `publication_result.json` 與 `postflight_latest.json` 都是「最後一次寫入」的**暫態檔**（D101 (6)）→ 任何引用都必須連同 `nightly_id` 與時間戳一起讀。
+
+### §9.18.2 護欄為什麼會在 publisher 執行中再起第二場（我補上的觸發機制）
+
+- `certification_catchup_guard.ps1:89-90` 的 `$markerReady` **只認 marker**，不認收據 → 認證一完成恆為 true。
+- 同一支護欄 `:81-95` 的 `$matchingRelease`／`$publishedRelease` **都要求收據 `status=verified`**；而 `publish_ghpages.py:127-128` 在**發布一開始**就把收據寫成 `status="publishing"`（無 `report_status`）→ **publisher 執行中＝收據寫「還沒發布」**。
+- → 01:00:03 第一場 publisher（00:52:57 啟動）還在跑 → 護欄讀到中間態 → `$markerReady=True` ＋ `$publishedRelease=False` → **它以為要發布 → 自己開了第二場**。
+- → 護欄**沒有**「publisher 正在跑」的判斷、**沒有**互斥鎖。修法：**(a) publisher 加互斥鎖；(b) 護欄在 PUBLISH_ONLY 前先查是否已有 publisher 在跑，並把收據中間態判成「進行中」**（兩者都要 Walter 明講＋認證窗口，因為是 hashed 檔）。
+
+### §9.18.3 新發現：AI-Telegram 側的生產者自 12-03 起就停了，而它會讓護欄**每小時再發布一次**
+
+- 護欄的 `Test-Delivery`＝`daily_chain_audit.ai_snapshot` 的 findings 必須為空 → **現況兩個 findings**：`dated Telegram reports=0 (<4)`、`chips summary 缺少或空白`。
+- **與密碼無關**：我用護欄原樣的一行式在 ambient（44 字元舊值）／登錄檔（28 字元有效）／完全無 env 三種環境各跑一次 → **findings 完全相同**；`ai_snapshot` 根本不碰資料庫。→ **推翻我先前「catchup 子行程沒帶 env」那個猜法在本處的適用性。**
+- `D:\CODEX\AI-Telegram\docs` 裡日期化報告與 chips_summary 的**最新一筆都是 2026-12-02**；12-03、12-04 都沒有。
+- 停擺的三段原因（全部實測）：
+  1. `scheduler.lock` 仍被 Session 0 僵屍行程 **PID 2976**（2026-10-09 13:52:21 起的 python.exe）握著 → **我連讀都 PermissionError**；`run_pipeline_scheduled.py:1899` 的 `--once` 也要這把鎖 → **手動補跑跑不了**。
+  2. `AI-Telegram Scheduled Pipeline` state=**Running**／rc=**0x800710E0**（service marked for deletion）→ 它從沒跑起來。
+  3. `automation/daily_report_scheduled.cmd` 看到 owner 是 Running → 印 `DAILY_REPORT_DELEGATED` → **exit 0 但什麼都不產**（日誌實測：11-27、11-30、12-01、12-02、12-03、12-04 每一晚都是 DELEGATED）。
+- **今晚的直接後果（預測，用護欄自己的分支條件唯讀重算）**：`expected_catchup_date()`=2026-12-04、marker 通過、maintenance 通過、收據 verified → `matchingRelease/publishedRelease/markerReady` 全 True → **必然走 PUBLISH_ONLY** → **從 02:00 起每小時再發布一次（每次兩次 gh-pages push，並 `exit 10`）**。
+  → **更正（同日 01:30，見 §9.19）**：「內容相同 → 是雜訊不是毀損」這句講得太粗。要分兩種：**(i) 同一輪的每小時重發布** → commit 1 推的是磁碟上已被上一輪 `build_dashboard` 重新產生過的內容 → **內容中性**（只有 manifest 的 `generated_at` 變）→ 是雜訊；**(ii) 認證後的第一場**（今晚 00:52:52 那場）→ 磁碟上的 dashboard 還是上一輪的、daily_summary 才剛寫到 84 行 → **它的 commit 1 推出去的是過渡態**（線上站著 12-03 的 dashboard，約 2 分鐘）→ **這是可見的過渡態，不是雜訊**。
+
+### §9.18.4 提權一次可以解掉三件事（這是今晚最划算的一個請求）
+
+| 要解的事 | 需要什麼 |
+|---|---|
+| ① AI-Telegram 的生產者復原（殺 PID 2976 釋放鎖 → 清卡住的 owner → 補跑 12-04 的日期化報告並真的送到 Telegram → 護欄的交付證據變真 → **每小時重發布自然停止**） | **一次提權**（殺行程 ＋ 重建 S4U task） |
+| ② cap 900→1800（`run_daily.ps1:341` ＋ `:388-390` ＋ daily-report 的 `ExecutionTimeLimit` PT4H→PT4H15M） | **同一次提權重建 S4U** |
+| ③ 睡眠喚醒證明（elevated arm ＋ wake 排程） | **同一次提權** |
+
+→ 順帶修正一個我先前講得太重的判斷：**`telegram_sender.py` 只用 `urllib`（無 telethon／無 cryptography）** → 補跑 12-04 的 AI 報告**不需要**先裝 `cryptography`（那份阻礙屬另一條路，維持另立項即可）。
+
+### §9.18.5 未驗／不宣稱
+
+- 02:00 那場是**預測**（落筆時 01:35）→ 02:13 由唯讀觀察哨兵實測補證。
+- 我**沒有**殺 PID 2976、**沒有**停／重建 owner task、**沒有**改任何 hashed 檔、**沒有**手動生成任何 AI-Telegram 產物（**不偽造交付證據**）。
+- 我也**沒有**動 `AI-Telegram Scheduled Pipeline`（先前量測結論是「建議不重啟 owner、另立項」，今晚維持）。
+
+## §9.19 我推翻自己一處 ＋ 量化「每小時重發布」自 2026-10-12 起 ＋ 修法優先序定案（2026-12-05 01:20～01:35 落筆）
+
+### §9.19.1 **更正**：我說「兩次 push 的內容是同一份」是錯的（我推翻自己）
+
+- **實測**：`git diff --stat d0bef241 50092f546` → **3 檔／2093 insertions／26 deletions**（`daily_summary_2026-12-04.md` ＋2091、`dashboard.md` 26 行、manifest 2 行）。
+- **第一場 commit 1 `d0bef241`（00:58:29）** 推的是**磁碟當下內容** → dashboard 還是**上一輪**的（`data_date=2026-12-03`、`Nightly: UNVERIFIED`、`Published commit: 369327159…`），`daily_summary_2026-12-04.md` **只寫到 84 行**。
+- **第二場 commit 1 `50092f546`（01:05:53）** 推的是**已重新產生過**的內容（daily_summary **2153 行**、dashboard `Generated: 01:00:31`／`Nightly: 8cc12e89…`／`data_date=2026-12-04`）。
+- **我錯在**：把「兩場的最終狀態都是同一份認證內容」講成「兩次 push 推的內容相同」。
+- **沒有被推翻的**：**12-04 的線上內容與本機發布檔逐位相同、兩站驗收綠**（驗收跑在第二場之後＝最終狀態；sha16 `e1d84677ecd4172c`、PROBLEMS none、CERTIFIED）。
+- §9.17 記的 `published_commit=d0bef241…` 是 **01:02:38 當下**收據的值（第一場）→ 收據檔的**最終值**是第二場的 `50092f546…`／`1fb23ab37…`（§9.18.1）。
+
+### §9.19.2 **量化：這不是今晚才有的現象**（我獨立重算，與協調者 D120 一致）
+
+| 項目 | 實測 |
+|---|---|
+| 護欄日誌 `PUBLISH_ONLY` | **224 筆**，最早 **2026-10-12 23:00:02** |
+| 護欄日誌 `Delivery evidence incomplete` | **142 筆**，最早 2026-10-20 09:00:05 |
+| 12-04 當天的重發布 | **17 次**（10:00～17:00 每小時一組完整循環，**全部是 `data_date=2026-12-03`**／nightly_id `b2afa87c…`） |
+| `origin/gh-pages` 總 commit | **590** |
+| 近 3 天（`--since=2026-12-02`） | **44 個 commit** |
+
+→ **所以「每小時重發布」自 10-12 起就一直在跑**；今晚只是同一個行為換成 `data_date=2026-12-04`。**根因是交付證據長期缺失，不是今晚的新現象。**
+
+### §9.19.3 **回答「為什麼 12-04 22:09～00:51 沒重發布」**（協調者列為未驗）
+
+- 護欄第一段是 owner 檢查 → owner 還活著就 `NIGHTLY_ALREADY_RUNNING` → exit 0。
+- **22:00:01** → `NIGHTLY_ALREADY_RUNNING`（21:30 那場 nightly 在跑）。
+- **23:00:02** → `delegating to daily_certification_catchup.py` → **那時 12-04 的 marker 還不存在**（認證 00:51:14 才產生）→ `$markerReady=False` → 走 delegation 分支。
+- **00:00:02** → `NIGHTLY_ALREADY_RUNNING`（23:46 那場補跑 nightly 在跑）。
+- **01:00:03** → marker 出來了 → PUBLISH_ONLY。
+- → **前提是「markerReady（認證已出）且 Test-Delivery=false」** → **認證之前不會重發布**。
+
+### §9.19.4 publisher 是**兩段式 commit** → 那 2 分鐘的過渡態窗口（協調者從程式碼釘死，我複驗）
+
+```
+publish_ghpages.py:136  commit_if_changed(root, f"Daily release {data_date} run {nightly_id}")   # commit 1：推「當下磁碟內容」
+publish_ghpages.py:153-154  build_dashboard.main()                                              # 重新產生 dashboard
+publish_ghpages.py:162  commit_if_changed(root, f"Verified daily status {data_date}")          # commit 2：推「重新產生後的內容」
+```
+
+→ **單場 publisher 的線上最終狀態本來就是正確的** → **第二場不是補救，是重複** → **(b) 單獨做就夠，線上正確性不受影響**。
+→ **固有性質要寫進 spec**：每輪 commit 1 到 commit 2 之間**約 2 分鐘，線上站著的是上一輪的 dashboard**（今晚那 2 分鐘站的是 12-03 的）→ 要收緊的話該做的是「讓 commit 1 就帶上重新產生過的內容」，不是加更多場次。
+
+### §9.19.5 修法優先序（定案）
+
+- **(c) 是唯一能真正停掉「每小時重發布」的那一條**：交付證據一旦真的產出 → `Test-Delivery` 回 true → 護欄自然不再重發布。
+- **(a)＋(b) 必須一起做**，但它們是「防止更壞的情形」（兩場 publisher 並行），不是「停掉重發布」。
+- **(b) 單獨做就夠** → **不需要新增 (b-2)**。
+
+### §9.19.6 **一次提權、四件事**（提議 Walter 的版本）
+
+**甲（一次提權）**：① 殺 PID 2976 釋放 `scheduler.lock` → ② 停掉卡住的 `AI-Telegram Scheduled Pipeline` owner（S4U 要重建 → 也要提權）→ ③ `tw-invest-suite-daily-report` 的 `ExecutionTimeLimit` PT4H→PT4H15M（cap 1800 的三處耦合之一）→ ④ 其餘 S4U 排程（market-screen／metadata-backfill／yfinance 的觸發時刻、market-screen 的 PT30M）。
+**乙（認證窗口、動 hashed 檔）**：`:510` 的 token、(i)→(ii)、C'、publisher 閉環、收掉 stock_features／sync_legacy 重複、`run_daily.ps1:341` ＋ `:388-390`。
+**丙（不需提權，只需明講＋窗口）**：1900 門檻（可選，延遲非逾時）、postflight 的 00:05 時段。
+**丁**：v2 歷史改寫 force-push（等 Walter 對特定 SHA 放行）。
+**戊**：3 個 Telegram bot token 輪替（等 Walter 在 AI 帳端拿到新 token；改 `shared_config.json` 前 RSS／新聞排程會失敗 → 必須排在能接受中斷的時段）。
+
+### §9.19.7 未驗／不宣稱
+
+- 「44 個 commit ＝ 22 輪重發布」的**輪數對應**我沒有逐一核對（只核到 44 這個數）。
+- `build_dashboard.main()` 在 publisher 之外的呼叫者（誰在 00:05:12 產生過 dashboard）→ 未追。
+- 02:00 那場是**預測**（落筆時 01:35）→ 02:13 由唯讀觀察哨兵實測補證。
+
+### §9.19.8 **02:00 那場：預測被實測證實**（2026-12-05 02:13 唯讀哨兵）
+
+- 護欄日誌：`02:00:05 Delivery evidence incomplete` → `02:00:06 PUBLISH_ONLY data_date=2026-12-04` → `02:10:02 publish finished exit=0` → `02:10:05 … evidence remains incomplete` → **exit 10**。
+- **兩種觸發路徑都被實測到**：① 收據是中間態（01:00 那次）→ `:96 if ($matchingRelease)` 被跳過 → 直接 PUBLISH_ONLY；② 收據已 verified 但 `Test-Delivery` 為 false（02:00 這次）→ 先印一行再 PUBLISH_ONLY。
+- 收據（02:09:35）：status=verified／report_status=verified／postflight_exit=0／**published_commit=`730a53ba…`**／**status_commit=`7fdd1b27d…`**；postflight 02:07:52 overall_pass=True；Groove verified；**Telegram `already_sent=True`／message_id=4909 → 沒有重複送**。
+- `origin/gh-pages`：HEAD → `7fdd1b27d`（02:08）／`730a53ba1`（02:05），**總 commit 590 → 592**；排程 `certification-catchup` rc=**10**、next=**03:00:00**。
+- **線上重驗仍綠**：本機 122,055／sha16 `e1d84677ecd4172c`；專案頁 122,055／同 sha；groovelab.dev 122,422 → 扣掉 367 bytes 注入 → 122,055／同 sha → **兩站與本機逐位相同**；兩站 manifest 同一份（2060 artifacts／generated_at 02:00:41.116379）。
+- → **一輪的實際增量＝10 分鐘 ＋ 2 個 commit ＋ exit 10**；**沒有壞掉東西**，是雜訊與工時，但會持續累積到 (c) 讓交付證據變真、或 Walter 明講改閘門為止。
+- 未驗：03:00 那輪沒掛哨兵；「每輪 2 個 commit 是否完全中性」我只驗了 `ai-ledger.html` 與 manifest，沒有逐一 diff 全樹。
+
+### §9.19.9 **每小時那一輪到底改了什麼**（逐行 diff，關掉上一節的未驗項）
+
+- `git diff 1fb23ab37 7fdd1b27d`（02:00 那一輪 vs 01:07 狀態，**整棵樹**）→ **3 files changed, 7 insertions(+), 7 deletions(-)**：
+  - `data/publish_manifest_2026-12-04.json`：**1 行**（`generated_at` 01:00:42 → 02:00:41）。
+  - `data/dashboard.md`：**3 行**（`**Generated**`／`**Verified at**`／`**Published commit**`）。
+  - `data/daily_summary_2026-12-04.md`：**2 行**（`**Generated at**` 與 `_Generated by daily_summary.py (D054) on …_` 的時間戳）。
+- → **沒有任何數字、表格、判斷被改**；`ai-ledger.html` 與 2060 artifacts 位元組未變 → **每小時重發布在資料面是中性的**。
+- → **但 spec 要寫死**：那些自指行（`Published commit`／`Verified at**／`generated_at`）**每輪必然不同** → **不能拿「檔案 hash 是否相同」當「有沒有重發布」的判據**。
+- **兩條觸發路徑都被實測到**：① 收據是中間態（01:00）→ `:96 if ($matchingRelease)` 被跳過 → 直接 PUBLISH_ONLY；② 收據已 verified 但 `Test-Delivery` 為 false（02:00）→ 先印一行再 PUBLISH_ONLY。→ **(b) 的判斷必須放在 PUBLISH_ONLY 之前，而且要看「有沒有 publisher 在跑」，不能看收據說什麼。**
+- **Telegram 沒有被洗版**：chip 帳本冪等有效（`already_sent=True`／message_id=4909 與 01:02 同一則），並誠實記錄是沿用前一次 → **這條缺陷的代價是 git／CPU／工時，不是騷擾 Telegram。**
+- 未驗：03:00 起的後續輪次沒再掛哨兵；`AI-Telegram Scheduled Pipeline` 明天 17:45 那場會不會自己活過來 → 未量。
+
+### §9.19.10 **我第二次推翻自己（兩處）** ＋ 那 5 個檔的產生者 ＋ 認證雜湊集合的實測
+
+**一、「(c) 補跑不會洗版」是錯的。**
+- 兩個生產者、兩種不同的 Telegram 訊息：**tw-invest-suite 的 `src/chip_push.py`**（讀 `public/data/chips.json` → 12-04 那則 message_id=**4909** 已在 01:02 送出 → 補跑**不會**重送，`already_sent=True` 已實測）；**AI-Telegram pipeline 自己的交付**（`daily_report_<date>_0{1..4}_*.md` ＋ `chips_summary_<date>.md` → 再由 `telegram_sender.py` 各送一則）。
+- AI 側交付帳（`output/pipeline_state/telegram_delivery_state.json`，293 個 key）：`chips-summary:2026-12-01`→**4773**（台北 22:30:26）／`chips-summary:2026-12-02`→**4848**（22:31:58）／`daily-report:2026-12-01:0{1..4}`→**4784–4787**（22:52:04–08）／`daily-report:2026-12-02:0{1..4}`→**4859–4862**（22:52:11–14）→ **2026-12-03 與 2026-12-04 這兩組 key 完全不存在** → 那兩天的 AI 報告與籌碼摘要**從來沒被送過**。
+- 對照組：`pattern_scan:pattern_scan_20261204` **存在** → 12-04 那晚只有獨立的 `AI-Telegram Pattern Scan 18-30`（rc=0）跑到了。
+- → **(c) 的補跑會送出 5 則新的 Telegram 訊息**（新的 message_id）。**時機是你的選擇**：現在做＝凌晨收到 5 則；早上做＝早上收到 5 則。
+
+**二、「(b) 是 hashed 檔 → 要認證窗口」是錯的。**
+- 實測 `pipeline_state.source_hashes()` ＝ **77** 個 key（＝ marker 的 `source_hashes=77`）→ **`scripts/certification_catchup_guard.ps1` 與 `scripts/daily_chain_audit.py` 都不在集合內**；`publish_ghpages_daily.ps1`／`publish_ghpages.py`／`publish_verified_sites.ps1`／`postflight_daily.py`／`market_screen_runner.py`／`run_daily.ps1`／`build_dashboard.py`／`daily_certification_catchup.py`／**`src/chip_push.py`** 都在。
+- → **(b) 不會改動 `source_hashes` → 不需要認證窗口 → 明講之後即可交付**（但仍是契約改動，仍需你的明講）。**(a) 在 hashed 檔 → 要明講 ＋ 窗口 ＋ runtime≡repo 同步。**
+- **★ 操作事實**：排程執行的是 **repo 那一份** guard；但護欄 `Set-Location $runtime` → `import daily_chain_audit` 與 `pipeline_state.py` 走 **runtime 那一份** → **改 (b) 要改 repo；改閘門證據邏輯要改 runtime 並同步 repo。這兩個檔沒有雜湊檢查 → 兩邊不同步沒有人會發現**（現在恰好相同：sha16 `6f8d30beec4eeac8`／14,424 bytes）。
+
+**三、那 5 個檔的產生者（關掉一個未驗項）**
+- `run_pipeline_scheduled.py` 的 **`telegram_evening_brief`** stage：四份報告由 `report_part_paths()`（`:1095-1102`）＋ parts writer（`:1341-1364`）產生；籌碼摘要由 `build_chips_summary()`（`:1471-1565`，**直接查 `daily_data2_full`**）產生；交付走 `telegram_sender.py`，冪等鍵 `daily-report:<day>:<file>` 與 `chips-summary:<day>`（交付帳的 key 名本身就是這條鏈的證據）。
+- 呼叫路徑：`automation/daily_report_scheduled.cmd` → `run_pipeline_scheduled.py --once telegram_evening_brief --date <date> --with-requires --no-notify`。
+
+**四、護欄 `:131` 的結構（已確認）**：PUBLISH_ONLY 在 `:131 if ($markerReady)` 內側、`:136` 之前；`:96` 只管「印不印 `Delivery evidence incomplete`」→ **(b) 的判斷必須放 `:131` 內側，且看「有沒有 publisher 在跑」**。
+
+**未驗**：我**沒有**跑任何 AI-Telegram 補跑 → 不知道 12-04 補跑會不會成功；**「會送出 5 則」是從冪等鍵與交付帳推導，不是實測**。`AI-Telegram Scheduled Pipeline` 明天 17:45 那場會不會自己活過來 → 未量。
+
+### §9.19.11 **我第三次推翻自己：根因是「缺套件」不是「那把鎖」**（2026-12-05 02:40）
+
+- **AI 側每日 stage 狀態**（`pipeline_status_summary_<date>.json`）：11-23～12-02 都是 `ok 17 / failed 1 / blocked 1`、`finmind_download` **ok**；**12-03 與 12-04 變成 `ok 2 / failed 1 / blocked 16`、`finmind_download` failed @18:00** → 錯誤訊息是 **「'cryptography' package is required for sha256_password or caching_sha2_password auth methods」**。
+- → `margin_download`→`ranking_refresh`→`daily_review`→… **16 個 stage 被連鎖擋住** → `telegram_chips_summary`（22:20）／`tomorrow_report`（22:47）／`telegram_evening_brief`（22:52）全沒跑 → **那 5 個檔從沒產生** → 護欄 `Test-Delivery` 恆為 false → 每小時重發布。
+- **密碼與資料都沒問題（實測）**：清掉進程 env 的失效值、改由登錄檔取（28 字元）→ **Python314（自帶 `cryptography`）登入成功**（MySQL 8.0.43，`root@localhost/tw_elec`），`daily_data2_full` 2026-12-04 有 **1963 列**（＝認證過的 1963）。→ **唯一障礙＝Python310 缺 `cryptography`。**
+- **那把鎖的真實角色**：鎖檔寫的是 `str(time.time())`（18 bytes）→ 最後一次成功取得鎖是 **2026-10-09 13:52:22**；owner 的 `.cmd` 心跳 **02:19:42 是新的** → 迴圈活著但每輪 python 拿不到鎖就死 → **「心跳活著」不等於管線有做事**；而每日 stage 狀態仍被寫出來 → **PID 2976 很可能是活著的 owner 實例，不是僵屍**（推論）。
+- **(c) 因此變便宜（我先前的版本作廢）**：**不需要**重建 S4U task、**不必**補跑 12-04 的 5 個檔（管線恢復後下一個交易日的 nightly 會自然產出 → 護欄 target 換日 → 證據自然變真 → 每小時重發布停止）；**仍需提權殺 2976 釋放鎖** ＋ **需要你批准裝 `cryptography`**（免提權；替代方案是 AI 側改用 Python314，未實跑）。
+- 未驗：2976 的身分是推論；換解譯器未實跑；`context()` 的 `python` 欄位指向未確認。
+
+### §9.19.12 **兩個未驗項關掉 ＋ (c) 的最終執行順序**
+
+- **Python 3.14 上 self-check 通過**：`C:\Python314\python.exe run_pipeline_scheduled.py --self-check` → **「run_pipeline_scheduled self-check OK」exit=0**（但 self-check 不跑 stage、不碰 DB → 3.14 的完整相容性未證）。
+- **dry-run 探針**：`--once telegram_evening_brief --date 2026-12-04 --dry-run` → **`RuntimeError: telegram_evening_brief blocked; missing prerequisites: ['tomorrow_report']`** → 同時證明 ① 12-04 鏈卡在 `tomorrow_report` ② **dry-run 在任何寫入前就 raise → 不會製造那 5 個檔 → 不會造假綠** ③ `--once` 路徑在 3.14 可跑。
+- **`C:\1` 是什麼**：`resolve_python()`（`:38-54`）候選序 ①`AI_TELEGRAM_PY`（三個 scope 全未設定）→ ②yaml `python:`＝`C:/1/.venv/Scripts/python.exe`（**`C:\1` 不存在**；`subst` 無掛載，A:/G:/H:/I: 是 0/0 空掛載點）→ ③**Python310（缺 cryptography）**→ ④系統 `C:\Python314\python.exe`（**有 cryptography ✅**）；每個候選 `path.exists()` 才採用 → **靜默 fallback**。
+- **★ `config/` 整個被 `.gitignore:2` 忽略** → 該 yaml **不在 git 內** → ① 變更時點無法從 git 追（只能問當事人）② **改它不需要 review／commit／PR** → **選項 甲／丙都只是改一行本地設定**。
+- **(c) 順序定案**：**先**讓 `resolve_python` 選到有 cryptography 的解譯器（甲：改 yaml 那一行或設 User scope `AI_TELEGRAM_PY=C:\Python314\python.exe`；乙：pip 裝 cryptography 進 310）→ **再**提權殺 2976 釋放鎖 → `.cmd` ≤60 s 接手 → 下一個交易日的 nightly 自然產出 5 個檔 → 護欄 target 換日 → 每小時重發布停止。（補送 12-04／12-03 的 AI 報告到 Telegram 是可選的另一件事，那才會送訊息。）
+- 未驗：3.14 的實際 stage 執行；`C:\1` 原本是什麼；殺掉 2976 後新實例能否完成一輪；甲 vs 乙哪個較穩。
+
+### §9.19.13 **★ 真正的觸發點：2026-12-03 10:19:20 的憑證輪替把 `root`@`%` 切成 `caching_sha2_password`**
+
+- **MySQL 端（唯讀實測）**：伺服器 **8.0.43**、`default_authentication_plugin=caching_sha2_password`、**所有帳號都是 caching_sha2_password**；**`root`@`%` 的 `password_last_changed` = 2026-12-03 10:19:20**（＝那次輪替）→ **從那一刻起，缺 `cryptography` 的 Python310 客戶端再也連不上** → 當天 18:00 `finmind_download` 失敗 → 16 stage 連鎖 blocked → 5 個檔沒產生 → 護欄 `Test-Delivery` 恆假 → 每小時重發布。
+- **★ 這推翻我 D125／D126 的因果鏈**：yaml 的 **mtime = 2026-10-09 13:51** → 那行失效的 `python:` 從 10-09 就在，而 `finmind_download` 從 11-23 到 12-02 每天都 ok → **設定端不是觸發點，資料庫端才是**。密碼本身已正確輪替（登錄檔 28 字元能登入）→ **缺的不是密碼，是客戶端能力。**
+- **主鏈沒有地雷**：`run_daily.ps1` 全部 stage 用 `C:\Python314\python.exe`（有 cryptography）；`:311-316` 的 `$OA_PY`（Python310）**只用於 `:318-323` 的路徑存在性檢查、沒有執行**。→ 整台機器上**唯一還用 3.10 連這個 MySQL 的就是 AI-Telegram 那條 pipeline**。
+- **(c) 最終版（順序不能反）**：**先**讓客戶端能講 caching_sha2_password（**甲**：AI pipeline 改用 `C:\Python314\python.exe`，改 yaml 那一行或設 User scope `AI_TELEGRAM_PY` → **免提權／免 pip／免 commit／免 review**；AI 樹已在 3.14 下跑過：pycache 統計 cpython-314 **64** 個、313 175 個、310 72 個，3.14 最近一次 **12-04 18:12**。**乙**：`pip install cryptography` 裝進 3.10（3.10 是 EOL 線）。**丙**：兩者都做）→ **再**提權殺 PID 2976 釋放鎖 → `.cmd` ≤60 s 接手 → 下一個交易日的 nightly 自然產出 5 個檔 → 每小時重發布停止。（補送 12-03／12-04 到 Telegram 是可選的另一件事。）
+- **前瞻**：這台 MySQL 每個帳號都是 caching_sha2_password → **AI 鏈必須長期離開 3.10**；**憑證輪替清單必須包含「受影響客戶端的認證能力」**（這次就是輪替改了插件而客戶端沒跟上）。
+- 未驗：誰在 12-03 10:19 改了 `root` 密碼（未查 general log／binlog）——**是否與你的 bot token 輪替同一批，只有你知道**。
