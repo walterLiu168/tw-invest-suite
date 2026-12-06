@@ -1,15 +1,15 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-06T07:09:10
+**Generated**: 2026-12-06T23:38:38
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-04
 **DB picks**: 24 active; run_id=145
 **OHLCV coverage**: 1963 rows ／ 1963 tickers
-**Nightly**: a059d66e1b28490e938a34ce1e4d3955
+**Nightly**: b8893b67f42c484fb942d6cb6801d68e
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-04
-**Verified at**: 2026-12-06T07:08:48.451549
-**Published commit**: df43eb0947ddbb30d2cc597644a4e7875b2d9956
+**Verified at**: 2026-12-06T23:38:17.187021
+**Published commit**: ad6857c15d75a4e009605bcc5d20c9b732ef0375
 
 ## Action items
 - 🟡 51 個股資料不完整，頁面已標示；fresh=1923 ／ rendered=1974
@@ -17,14 +17,14 @@
 ## Cron results
 | Task | State | LastRun | RC |
 |---|---|---|---|
-| tw-invest-suite-daily-report | Ready | 2026-12-05T21:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-market-screen | Ready | 2026-12-05T18:20:20.0000000+08:00 | 0 |
-| tw-invest-suite-yfinance | Ready | 2026-12-05T22:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-health-check | Ready | 2026-12-06T01:41:41.0000000+08:00 | 0 |
-| tw-invest-suite-company-refresh | Ready | 2026-12-05T23:25:25.0000000+08:00 | 0 |
-| tw-invest-suite-sync-legacy | Ready | 2026-12-05T23:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-daily-report | Ready | 2026-12-06T21:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-market-screen | Ready | 2026-12-06T18:20:20.0000000+08:00 | 0 |
+| tw-invest-suite-yfinance | Ready | 2026-12-06T22:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-health-check | Ready | 2026-12-06T23:00:00.0000000+08:00 | 0 |
+| tw-invest-suite-company-refresh | Ready | 2026-12-06T23:25:25.0000000+08:00 | 0 |
+| tw-invest-suite-sync-legacy | Ready | 2026-12-06T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-05T23:55:55.0000000+08:00 | 0 |
-| tw-invest-suite-publish | Ready | 2026-12-05T22:50:50.0000000+08:00 | 0 |
+| tw-invest-suite-publish | Running | 2026-12-06T22:50:50.0000000+08:00 | 267009 |
 | tw-invest-suite-postflight | Ready | 2026-12-06T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
