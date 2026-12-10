@@ -1,6 +1,6 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-11T00:24:13
-**OVERALL**: 🔴 CRITICAL
+**Generated**: 2026-12-11T01:20:52
+**OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-10
 **DB picks**: 24 active; run_id=152
@@ -8,13 +8,12 @@
 **Nightly**: 2f627a34d9d94a10a7bca2393256cf3b
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-10
-**Verified at**: 2026-12-11T00:23:32.357690
-**Published commit**: 8599afcd4b891ffb46f6a8120687d3d8911c3350
+**Verified at**: 2026-12-11T01:20:30.376367
+**Published commit**: f3f49aed6a3ea17b215ce8aca1d9c1178bd5211f
 
 ## Action items
 - 🟡 41 個股資料不完整，頁面已標示；fresh=1933 ／ rendered=1974
 - 🟡 tw-invest-suite-publish: rc=1; 請見當次檢查明細
-- 🔴 本次 postflight 未通過
 
 ## Cron results
 | Task | State | LastRun | RC |
