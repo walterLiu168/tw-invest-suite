@@ -1,5 +1,5 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-12T00:05:17
+**Generated**: 2026-12-12T00:19:33
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-11
@@ -7,14 +7,13 @@
 **OHLCV coverage**: 1961 rows ／ 1961 tickers
 **Nightly**: 0d637981a93342c3945224990b1d70e3
 **Optional degraded**: 0
-**Publication**: failed ／ data_date=2026-12-11
-**Verified at**: 2026-12-11T23:42:54.341672
-**Published commit**: f5d094139e4734a576ffee85f339c2dd3bbb4ab4
+**Publication**: verified ／ data_date=2026-12-11
+**Verified at**: 2026-12-12T00:19:07.765512
+**Published commit**: f4fea1b1eb492465174085a143008059c185d554
 
 ## Action items
 - 🟡 47 個股資料不完整，頁面已標示；fresh=1927 ／ rendered=1974
 - 🟡 tw-invest-suite-publish: rc=1; 請見當次檢查明細
-- 🟡 本次 GitHub Pages 發布尚未驗證；HTTP 200 不等於資料已更新
 
 ## Cron results
 | Task | State | LastRun | RC |
@@ -27,7 +26,7 @@
 | tw-invest-suite-sync-legacy | Ready | 2026-12-11T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-11T23:55:55.0000000+08:00 | 0 |
 | tw-invest-suite-publish | Ready | 2026-12-11T22:50:50.0000000+08:00 | 1 |
-| tw-invest-suite-postflight | Running | 2026-12-12T00:05:05.0000000+08:00 | 267009 |
+| tw-invest-suite-postflight | Ready | 2026-12-12T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
 - Nightly: analyze pages、watchlist、patterns；日期與 SHA 均由完成標記驗證。

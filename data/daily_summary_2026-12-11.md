@@ -3,8 +3,8 @@
 **Status**: ✅ PASS  
 **Execution date**: 2026-12-11  
 **Data date**: 2026-12-11  
-**Phase**: before_publish  
-**Generated at**: 2026-12-12T00:05:04.560323  
+**Phase**: after_publish  
+**Generated at**: 2026-12-12T00:19:12.241250  
 **Source commit**: `e3fd94e2b7da85ad70182fbf32b23ef6ee84e5f6`  
 
 ## DB integrity
@@ -66,6 +66,7 @@
 - ✓ **market_screen**: run_id=154, picks_count=24, picks_total=24, picks_active=24
 - ✓ **company_null**: total=1961, null=0
 - ✓ **industry_count**: count=1974
+- ✓ **publication**: receipt={'nightly_id': '0d637981a93342c3945224990b1d70e3', 'data_date': '2026-12-11', 'run_id': 154, 'status': 'verified', 'published_commit': 'f4fea1b1eb492465174085a143008059c185d554', 'verified_paths': ['ai-ledger.html', 'analyze.html', 'analyze/1303.html', 'analyze/2059.html', 'analyze/2207.html', 'analyze/2330.html', 'analyze/2345.html', 'analyze/2357.html', 'analyze/2379.html', 'analyze/2395.html', 'analyze/2412.html', 'analyze/2454.html', 'analyze/2474.html', 'analyze/2603.html', 'analyze/3285.html', 'analyze/3443.html', 'analyze/3529.html', 'analyze/4585.html', 'analyze/5475.html', 'analyze/5876.html', 'analyze/6425.html', 'analyze/6472.html', 'analyze/6614.html', 'analyze/7799.html', 'analyze/8415.html', 'analyze/9933.html', 'analyze/patterns.html', 'analyze/patterns.json', 'assets/textsize.css', 'assets/textsize.js', 'chips-advanced.html', 'chips-history.html', 'chips.html', 'concepts.html', 'danger.html', 'data/ai-ledger-history/2026-11-25.json', 'data/ai-ledger-history/2026-11-26.json', 'data/ai-ledger-history/2026-11-27.json', 'data/ai-ledger-history/2026-11-30.json', 'data/ai-ledger-history/2026-12-01.json', 'data/ai-ledger-history/2026-12-02.json', 'data/ai-ledger-history/2026-12-03.json', 'data/ai-ledger-history/2026-12-04.json', 'data/ai-ledger-history/2026-12-07.json', 'data/ai-ledger-history/2026-12-08.json', 'data/ai-ledger-history/2026-12-09.json', 'data/ai-ledger-history/2026-12-10.json', 'data/ai-ledger-history/2026-12-11.json', 'data/ai-ledger.json', 'data/chips-advanced.json', 'data/chips-history-index.json', 'data/chips-history/2026-11-02.json', 'data/chips-history/2026-11-03.json', 'data/chips-history/2026-11-04.json', 'data/chips-history/2026-11-05.json', 'data/chips-history/2026-11-06.json', 'data/chips-history/2026-11-09.json', 'data/chips-history/2026-11-10.json', 'data/chips-history/2026-11-11.json', 'data/chips-history/2026-11-12.json', 'data/chips-history/2026-11-13.json', 'data/chips-history/2026-11-16.json', 'data/chips-history/2026-11-17.json', 'data/chips-history/2026-11-18.json', 'data/chips-history/2026-11-19.json', 'data/chips-history/2026-11-20.json', 'data/chips-history/2026-11-23.json', 'data/chips-history/2026-11-24.json', 'data/chips-history/2026-11-25.json', 'data/chips-history/2026-11-26.json', 'data/chips-history/2026-11-27.json', 'data/chips-history/2026-11-30.json', 'data/chips-history/2026-12-01.json', 'data/chips-history/2026-12-02.json', 'data/chips-history/2026-12-03.json', 'data/chips-history/2026-12-04.json', 'data/chips-history/2026-12-07.json', 'data/chips-history/2026-12-08.json', 'data/chips-history/2026-12-09.json', 'data/chips-history/2026-12-10.json', 'data/chips-history/2026-12-11.json', 'data/chips.json', 'data/concept-stocks.json', 'data/danger-history/2026-11-23.json', 'data/danger-history/2026-11-24.json', 'data/danger-history/2026-11-25.json', 'data/danger-history/2026-11-26.json', 'data/danger-history/2026-11-27.json', 'data/danger-history/2026-11-30.json', 'data/danger-history/2026-12-01.json', 'data/danger-history/2026-12-02.json', 'data/danger-history/2026-12-03.json', 'data/danger-history/2026-12-04.json', 'data/danger-history/2026-12-07.json', 'data/danger-history/2026-12-08.json', 'data/danger-history/2026-12-09.json', 'data/danger-history/2026-12-10.json', 'data/danger-history/2026-12-11.json', 'data/danger-track.json', 'data/danger.json', 'data/og.png', 'data/patterns.json', 'data/publish_manifest_2026-12-11.json', 'data/sectors.json', 'data/tickers.json', 'data/tw-industry.json', 'data/watchlist-full.json', 'data/watchlist-history.json', 'deep-dive-prompts-2026-12-11.md', 'manifest.json', 'market-screen-2026-12-11.html', 'market-screen-2026-12-11.md', 'monitor.html', 'patterns.html', 'readme.html', 'sectors.html', 'sw.js', 'watchlist-full-2026-12-11.html', 'watchlist-history.html', 'watchlist.html'], 'analytical_verified': True, 'report_status': 'pending', 'verified_at': '2026-12-12T00:19:07.765512'}
 
 ## Artifacts
 
@@ -2144,8 +2145,19 @@
 
 ## Remote verify (GitHub Pages)
 
-_no remote verify (network error or skipped)_
+- ✓ **watchlist.html** — https://walterLiu168.github.io/tw-invest-suite/watchlist.html
+  - status: `200`
+  - content check: date_in_body=True, rows=24
+- ✓ **analyze.html** — https://walterLiu168.github.io/tw-invest-suite/analyze.html
+  - status: `200`
+  - content check: page reachable
+- ✓ **analyze/3285.html** — https://walterLiu168.github.io/tw-invest-suite/analyze/3285.html
+  - status: `200`
+  - content check: first_pick=3285, ticker_in_body=True
+- ✓ **publish_manifest.json** — https://walterLiu168.github.io/tw-invest-suite/data/publish_manifest_2026-12-11.json
+  - status: `200`
+  - content check: manifest_critical_fields_match (data_date, run_id, picks_count, bucket_counts)
 
 ---
 
-_Generated by daily_summary.py (D054) on 2026-12-12T00:05:04.560323_
+_Generated by daily_summary.py (D054) on 2026-12-12T00:19:12.241250_
