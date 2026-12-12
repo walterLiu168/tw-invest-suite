@@ -1,31 +1,30 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-12T01:19:30
+**Generated**: 2026-12-12T23:39:48
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-11
 **DB picks**: 24 active; run_id=154
 **OHLCV coverage**: 1961 rows ／ 1961 tickers
-**Nightly**: 0d637981a93342c3945224990b1d70e3
+**Nightly**: c6972711191145d4ae11dd7e2157d5e2
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-11
-**Verified at**: 2026-12-12T01:19:07.923124
-**Published commit**: 0b528a2ca2e803367bafcc26d15e97da37f15a3c
+**Verified at**: 2026-12-12T23:39:24.271317
+**Published commit**: 423fb869109eb7fdfae7d3c6650e64da239fe227
 
 ## Action items
 - 🟡 47 個股資料不完整，頁面已標示；fresh=1927 ／ rendered=1974
-- 🟡 tw-invest-suite-publish: rc=1; 請見當次檢查明細
 
 ## Cron results
 | Task | State | LastRun | RC |
 |---|---|---|---|
-| tw-invest-suite-daily-report | Ready | 2026-12-11T21:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-market-screen | Ready | 2026-12-11T18:20:20.0000000+08:00 | 0 |
-| tw-invest-suite-yfinance | Ready | 2026-12-11T22:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-health-check | Ready | 2026-12-11T23:00:00.0000000+08:00 | 0 |
-| tw-invest-suite-company-refresh | Ready | 2026-12-11T23:25:25.0000000+08:00 | 0 |
-| tw-invest-suite-sync-legacy | Ready | 2026-12-11T23:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-daily-report | Ready | 2026-12-12T21:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-market-screen | Ready | 2026-12-12T18:20:20.0000000+08:00 | 0 |
+| tw-invest-suite-yfinance | Ready | 2026-12-12T22:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-health-check | Ready | 2026-12-12T23:00:00.0000000+08:00 | 0 |
+| tw-invest-suite-company-refresh | Ready | 2026-12-12T23:25:25.0000000+08:00 | 0 |
+| tw-invest-suite-sync-legacy | Ready | 2026-12-12T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-11T23:55:55.0000000+08:00 | 0 |
-| tw-invest-suite-publish | Ready | 2026-12-11T22:50:50.0000000+08:00 | 1 |
+| tw-invest-suite-publish | Running | 2026-12-12T22:50:50.0000000+08:00 | 267009 |
 | tw-invest-suite-postflight | Ready | 2026-12-12T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
