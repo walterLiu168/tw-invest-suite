@@ -1,24 +1,24 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-17T00:05:15
+**Generated**: 2026-12-17T02:39:00
 **OVERALL**: 🔴 CRITICAL
 
 **Data date**: 2026-12-16
 **DB picks**: 24 active; run_id=160
 **OHLCV coverage**: 1962 rows ／ 1962 tickers
-**Nightly**: UNVERIFIED
-**Optional degraded**: ?
-**Publication**: verified ／ data_date=2026-12-15
-**Verified at**: 2026-12-15T23:39:50.051311
-**Published commit**: d0a6db575df9b82174d405a240e6d9e6ffffdd6d
+**Nightly**: b724ed1bab26449db1e560a68100d7e9
+**Optional degraded**: 0
+**Publication**: verified ／ data_date=2026-12-16
+**Verified at**: 2026-12-17T02:38:33.266749
+**Published commit**: 04cf3ed35beb33b1050e2306bad7660ae99ab0a9
 
 ## Action items
-- 🔴 nightly is incomplete/failed or marker belongs to another run
-- 🔴 tw-invest-suite-daily-report: rc=1; 請見當次檢查明細
-- 🟡 tw-invest-suite-health-check: rc=1; 請見當次檢查明細
-- 🟡 tw-invest-suite-marker-watchdog: rc=1; 請見當次檢查明細
-- 🟡 tw-invest-suite-publish: rc=1; 請見當次檢查明細
-- 🔴 本次 nightly 尚無有效完成證據
-- 🟡 本次 GitHub Pages 發布尚未驗證；HTTP 200 不等於資料已更新
+- 🟡 37 個股資料不完整，頁面已標示；fresh=1937 ／ rendered=1974
+- 🟡 tw-invest-suite-daily-report: rc=1；該次執行已被認證取代（the certification b724ed1bab26449db1e560a68100d7e9 completed at 2026-12-17T02:30:04.666318, after this task started at 2026-12-16T21:30:30.0000000+08:00）
+- 🔴 tw-invest-suite-health-check: rc=1；postflight 判定未通過
+- 🟡 tw-invest-suite-marker-watchdog: rc=1；該次執行已被 b724ed1b 的成功認證取代（認證開始於 2026-12-17T01:10:05）
+- 🟡 tw-invest-suite-publish: rc=1；該次執行已被 b724ed1b 的成功認證取代（認證開始於 2026-12-17T01:10:05）
+- 🟡 tw-invest-suite-postflight: rc=1；該次執行已被 b724ed1b 的成功認證取代（認證開始於 2026-12-17T01:10:05）
+- 🔴 本次 postflight 未通過
 
 ## Cron results
 | Task | State | LastRun | RC |
@@ -31,7 +31,7 @@
 | tw-invest-suite-sync-legacy | Ready | 2026-12-16T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-16T23:55:55.0000000+08:00 | 1 |
 | tw-invest-suite-publish | Ready | 2026-12-16T22:50:50.0000000+08:00 | 1 |
-| tw-invest-suite-postflight | Running | 2026-12-17T00:05:05.0000000+08:00 | 267009 |
+| tw-invest-suite-postflight | Ready | 2026-12-17T00:05:05.0000000+08:00 | 1 |
 
 ## Scope
 - Nightly: analyze pages、watchlist、patterns；日期與 SHA 均由完成標記驗證。
