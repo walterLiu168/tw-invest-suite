@@ -1,15 +1,15 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-20T00:05:16
+**Generated**: 2026-12-20T23:40:30
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-18
 **DB picks**: 24 active; run_id=164
 **OHLCV coverage**: 1962 rows ／ 1962 tickers
-**Nightly**: 0052715853e1483ba08952684f6ee0ff
+**Nightly**: ecb68116037b47a6bbf0c5e9769c3f00
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-18
-**Verified at**: 2026-12-19T23:39:04.912843
-**Published commit**: bf271d62f8ada67a16866a53ac6c0a04dda52297
+**Verified at**: 2026-12-20T23:40:05.499666
+**Published commit**: 7fb2dcd4a47b38e615daf15ec6f4d2254fd498b9
 
 ## Action items
 - 🟡 37 個股資料不完整，頁面已標示；fresh=1937 ／ rendered=1974
@@ -17,15 +17,15 @@
 ## Cron results
 | Task | State | LastRun | RC |
 |---|---|---|---|
-| tw-invest-suite-daily-report | Ready | 2026-12-19T21:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-market-screen | Ready | 2026-12-19T18:20:20.0000000+08:00 | 0 |
-| tw-invest-suite-yfinance | Ready | 2026-12-19T22:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-health-check | Ready | 2026-12-19T23:00:00.0000000+08:00 | 0 |
-| tw-invest-suite-company-refresh | Ready | 2026-12-19T23:25:25.0000000+08:00 | 0 |
-| tw-invest-suite-sync-legacy | Ready | 2026-12-19T23:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-daily-report | Ready | 2026-12-20T21:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-market-screen | Ready | 2026-12-20T18:20:20.0000000+08:00 | 0 |
+| tw-invest-suite-yfinance | Ready | 2026-12-20T22:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-health-check | Ready | 2026-12-20T23:00:00.0000000+08:00 | 0 |
+| tw-invest-suite-company-refresh | Ready | 2026-12-20T23:25:25.0000000+08:00 | 0 |
+| tw-invest-suite-sync-legacy | Ready | 2026-12-20T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-19T23:55:55.0000000+08:00 | 0 |
-| tw-invest-suite-publish | Ready | 2026-12-19T22:50:50.0000000+08:00 | 0 |
-| tw-invest-suite-postflight | Running | 2026-12-20T00:05:05.0000000+08:00 | 267009 |
+| tw-invest-suite-publish | Running | 2026-12-20T22:50:50.0000000+08:00 | 267009 |
+| tw-invest-suite-postflight | Ready | 2026-12-20T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
 - Nightly: analyze pages、watchlist、patterns；日期與 SHA 均由完成標記驗證。
