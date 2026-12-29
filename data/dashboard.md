@@ -1,36 +1,32 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-29T17:17:35
-**OVERALL**: 🔴 CRITICAL
+**Generated**: 2026-12-29T23:41:18
+**OVERALL**: 🟡 WARNING
 
-**Data date**: 2026-12-28
-**DB picks**: 24 active; run_id=174
+**Data date**: 2026-12-29
+**DB picks**: 24 active; run_id=176
 **OHLCV coverage**: 1962 rows ／ 1962 tickers
-**Nightly**: 83d0c9c5321049afb1d3f6d2acee4350
+**Nightly**: 0d16c8490ed748709def0fdad19f110d
 **Optional degraded**: 0
-**Publication**: verified ／ data_date=2026-12-28
-**Verified at**: 2026-12-29T17:17:06.590950
-**Published commit**: 482f75de647a828d762efe7607215765063be662
+**Publication**: verified ／ data_date=2026-12-29
+**Verified at**: 2026-12-29T23:40:54.743417
+**Published commit**: 4ebe92e07c605cf9a5b8ce3b504e2d16bcc8424e
 
 ## Action items
-- 🟡 52 個股資料不完整，頁面已標示；fresh=1922 ／ rendered=1974
-- 🟡 tw-invest-suite-daily-report: rc=1；該次執行已被認證取代（the certification 83d0c9c5321049afb1d3f6d2acee4350 completed at 2026-12-29T01:23:24.657491, after this task started at 2026-12-28T21:30:30.0000000+08:00）
-- 🔴 tw-invest-suite-health-check: rc=1；postflight 判定未通過
-- 🟡 tw-invest-suite-marker-watchdog: rc=1；該次執行已被 83d0c9c5 的成功認證取代（認證開始於 2026-12-29T00:10:59）
-- 🟡 tw-invest-suite-publish: rc=1；該次執行已被 83d0c9c5 的成功認證取代（認證開始於 2026-12-29T00:10:59）
-- 🟡 tw-invest-suite-postflight: rc=1；該次執行已被 83d0c9c5 的成功認證取代（認證開始於 2026-12-29T00:10:59）
-- 🔴 本次 postflight 未通過
+- 🟡 46 個股資料不完整，頁面已標示；fresh=1928 ／ rendered=1974
+- 🟡 tw-invest-suite-marker-watchdog: rc=1；該次執行已被 0d16c849 的成功認證取代（認證開始於 2026-12-29T21:30:01）
+- 🟡 tw-invest-suite-postflight: rc=1；該次執行已被 0d16c849 的成功認證取代（認證開始於 2026-12-29T21:30:01）
 
 ## Cron results
 | Task | State | LastRun | RC |
 |---|---|---|---|
-| tw-invest-suite-daily-report | Ready | 2026-12-28T21:30:30.0000000+08:00 | 1 |
-| tw-invest-suite-market-screen | Ready | 2026-12-28T18:20:20.0000000+08:00 | 0 |
-| tw-invest-suite-yfinance | Ready | 2026-12-28T22:30:30.0000000+08:00 | 0 |
-| tw-invest-suite-health-check | Ready | 2026-12-28T23:00:00.0000000+08:00 | 1 |
-| tw-invest-suite-company-refresh | Ready | 2026-12-28T23:25:25.0000000+08:00 | 0 |
-| tw-invest-suite-sync-legacy | Ready | 2026-12-28T23:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-daily-report | Ready | 2026-12-29T21:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-market-screen | Ready | 2026-12-29T18:20:20.0000000+08:00 | 0 |
+| tw-invest-suite-yfinance | Ready | 2026-12-29T22:30:30.0000000+08:00 | 0 |
+| tw-invest-suite-health-check | Ready | 2026-12-29T23:00:00.0000000+08:00 | 0 |
+| tw-invest-suite-company-refresh | Ready | 2026-12-29T23:25:25.0000000+08:00 | 0 |
+| tw-invest-suite-sync-legacy | Ready | 2026-12-29T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-28T23:55:55.0000000+08:00 | 1 |
-| tw-invest-suite-publish | Ready | 2026-12-28T22:50:50.0000000+08:00 | 1 |
+| tw-invest-suite-publish | Running | 2026-12-29T22:50:50.0000000+08:00 | 267009 |
 | tw-invest-suite-postflight | Ready | 2026-12-29T00:05:05.0000000+08:00 | 1 |
 
 ## Scope
