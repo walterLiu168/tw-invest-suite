@@ -1,5 +1,5 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2026-12-29T16:17:50
+**Generated**: 2026-12-29T17:17:35
 **OVERALL**: 🔴 CRITICAL
 
 **Data date**: 2026-12-28
@@ -8,8 +8,8 @@
 **Nightly**: 83d0c9c5321049afb1d3f6d2acee4350
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-28
-**Verified at**: 2026-12-29T16:17:25.963091
-**Published commit**: 06fd48d33e4b29972981e3ddf7dce9707cf37fcd
+**Verified at**: 2026-12-29T17:17:06.590950
+**Published commit**: 482f75de647a828d762efe7607215765063be662
 
 ## Action items
 - 🟡 52 個股資料不完整，頁面已標示；fresh=1922 ／ rendered=1974
