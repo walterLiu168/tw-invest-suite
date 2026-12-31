@@ -1,5 +1,5 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2027-01-01T05:17:44
+**Generated**: 2027-01-01T06:16:54
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-31
@@ -8,8 +8,8 @@
 **Nightly**: 73e56bcda51a4e9b9f03f382d30fdc94
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-31
-**Verified at**: 2027-01-01T05:17:20.778312
-**Published commit**: b96451bf95bf1f02285604ea731a266f5b4f1d0e
+**Verified at**: 2027-01-01T06:16:30.425621
+**Published commit**: 4c572e7f35818f271472880adae7b8f704d9d2a1
 
 ## Action items
 - 🟡 60 個股資料不完整，頁面已標示；fresh=1914 ／ rendered=1974
