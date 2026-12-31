@@ -1,5 +1,5 @@
 # tw-invest-suite Daily Dashboard
-**Generated**: 2027-01-01T00:05:15
+**Generated**: 2027-01-01T00:16:38
 **OVERALL**: 🟡 WARNING
 
 **Data date**: 2026-12-31
@@ -8,8 +8,8 @@
 **Nightly**: 73e56bcda51a4e9b9f03f382d30fdc94
 **Optional degraded**: 0
 **Publication**: verified ／ data_date=2026-12-31
-**Verified at**: 2026-12-31T23:40:20.855926
-**Published commit**: 2dda26e0069faf74e3abc06fd17f33e5375bd9e8
+**Verified at**: 2027-01-01T00:16:15.033584
+**Published commit**: 45f8ab7a2feacde1ed902f171d680b94b30ae2bd
 
 ## Action items
 - 🟡 60 個股資料不完整，頁面已標示；fresh=1914 ／ rendered=1974
@@ -25,7 +25,7 @@
 | tw-invest-suite-sync-legacy | Ready | 2026-12-31T23:30:30.0000000+08:00 | 0 |
 | tw-invest-suite-marker-watchdog | Ready | 2026-12-31T23:55:55.0000000+08:00 | 0 |
 | tw-invest-suite-publish | Ready | 2026-12-31T22:50:50.0000000+08:00 | 0 |
-| tw-invest-suite-postflight | Running | 2027-01-01T00:05:05.0000000+08:00 | 267009 |
+| tw-invest-suite-postflight | Ready | 2027-01-01T00:05:05.0000000+08:00 | 0 |
 
 ## Scope
 - Nightly: analyze pages、watchlist、patterns；日期與 SHA 均由完成標記驗證。
